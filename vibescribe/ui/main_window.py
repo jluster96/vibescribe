@@ -332,7 +332,7 @@ class MainWindow:
             self.root.after(50, self._paste)
             self._set_status("Pasted")
         else:
-            self._set_status("Copied to clipboard")
+            self._set_status("Copied to clipboard (auto-paste is off in Settings)")
 
     def _paste(self) -> None:
         try:

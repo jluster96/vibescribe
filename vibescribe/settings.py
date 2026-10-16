@@ -23,7 +23,7 @@ ENGINES = {"local": "Local (offline)", "cloud": "Cloud API (your key)"}
 @dataclass
 class Settings:
     hotkey: str = DEFAULT_HOTKEY
-    auto_paste: bool = False
+    auto_paste: bool = True
     model: str = DEFAULT_MODEL
     language: str = DEFAULT_LANGUAGE
     # Saved by name rather than PortAudio index, because indices shift when
