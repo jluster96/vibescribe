@@ -72,7 +72,7 @@ class MainWindow:
             settings.hotkey,
             on_start=lambda: self.post(lambda: self.start_recording("hotkey")),
             on_stop=lambda: self.post(self._on_hotkey_released),
-            on_cancel=lambda: self.post(self.cancel_recording),
+            on_cancel=lambda: self.post(self._on_hotkey_cancelled),
         )
         try:
             self.hotkeys.start()
@@ -265,6 +265,10 @@ class MainWindow:
             self.record_button.configure(text="Record", style="Accent.TButton")
             self._refresh_state()
             self._set_status("Cancelled")
+
+    def _on_hotkey_cancelled(self) -> None:
+        if self._recording_source == "hotkey":
+            self.cancel_recording()
 
     def _on_hotkey_released(self) -> None:
         # Only the hotkey may stop a hotkey recording, and vice versa.
