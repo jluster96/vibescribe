@@ -1,0 +1,111 @@
+"""User settings: defaults live here, each user's choices live in their data folder."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from vibescribe.cloud import DEFAULT_PROVIDER
+from vibescribe.hotkeys import DEFAULT_HOTKEY, HotkeyError, format_hotkey, parse_hotkey
+from vibescribe.models import DEFAULT_LANGUAGE, DEFAULT_MODEL, LANGUAGES, MODELS
+from vibescribe.paths import app_data_dir
+
+log = logging.getLogger(__name__)
+
+SETTINGS_FILENAME = "settings.json"
+ENGINES = {"local": "Local (offline)", "cloud": "Cloud API (your key)"}
+
+
+@dataclass
+class Settings:
+    hotkey: str = DEFAULT_HOTKEY
+    auto_paste: bool = False
+    model: str = DEFAULT_MODEL
+    language: str = DEFAULT_LANGUAGE
+    # Saved by name rather than PortAudio index, because indices shift when
+    # devices are plugged in or removed. None means the system default.
+    device_name: str | None = None
+    # Names, jargon or product terms that Whisper should spell correctly.
+    vocabulary: str = ""
+    # "local" (offline, default) or "cloud" (bring-your-own-key API).
+    engine: str = "local"
+    cloud_base_url: str = DEFAULT_PROVIDER.base_url
+    cloud_model: str = DEFAULT_PROVIDER.model
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Settings:
+        known = {f.name for f in fields(cls)}
+        settings = cls(**{k: v for k, v in data.items() if k in known})
+        settings._validate()
+        return settings
+
+    def _validate(self) -> None:
+        defaults = Settings()
+        try:
+            self.hotkey = format_hotkey(parse_hotkey(str(self.hotkey)))
+        except HotkeyError:
+            log.warning("Invalid saved hotkey %r; using default", self.hotkey)
+            self.hotkey = defaults.hotkey
+        if self.model not in MODELS:
+            # "large" from older versions maps to its faster-whisper equivalent.
+            self.model = "large-v3" if self.model == "large" else defaults.model
+        if self.language not in LANGUAGES:
+            self.language = defaults.language
+        self.auto_paste = bool(self.auto_paste)
+        if self.device_name is not None and not isinstance(self.device_name, str):
+            self.device_name = None
+        if not isinstance(self.vocabulary, str):
+            self.vocabulary = ""
+        if self.engine not in ENGINES:
+            self.engine = defaults.engine
+        if not isinstance(self.cloud_base_url, str) or not self.cloud_base_url.strip():
+            self.cloud_base_url = defaults.cloud_base_url
+        if not isinstance(self.cloud_model, str) or not self.cloud_model.strip():
+            self.cloud_model = defaults.cloud_model
+
+
+def default_path() -> Path:
+    return app_data_dir() / SETTINGS_FILENAME
+
+
+def load(path: Path | None = None, legacy_paths: tuple[Path, ...] = ()) -> Settings:
+    """Load settings, falling back to defaults on a missing or corrupt file.
+
+    If the settings file doesn't exist yet but a settings.json from an older
+    version is found in one of ``legacy_paths``, its values are carried over.
+    """
+    path = path or default_path()
+    source = path
+    if not path.exists():
+        source = next((p for p in legacy_paths if p.is_file()), path)
+    if not source.exists():
+        return Settings()
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("settings file is not a JSON object")
+    except (OSError, ValueError) as exc:
+        log.warning("Could not read %s (%s); using defaults", source, exc)
+        return Settings()
+    settings = Settings.from_dict(data)
+    if source != path:
+        log.info("Migrated settings from %s", source)
+        save(settings, path)
+    return settings
+
+
+def save(settings: Settings, path: Path | None = None) -> None:
+    """Write settings atomically so a crash mid-write can't corrupt the file."""
+    path = path or default_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(asdict(settings), f, indent=2)
+        os.replace(tmp, path)
+    except OSError:
+        log.exception("Could not save settings to %s", path)

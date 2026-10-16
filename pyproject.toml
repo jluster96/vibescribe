@@ -1,23 +1,58 @@
 [project]
-name = "VibeScribe"
-version = "0.1.0"
-description = "Turn voice to text with voice recording and transcription"
+name = "vibescribe"
+version = "0.2.0"
+description = "Push-to-talk voice dictation for Windows. Hold a key, speak, and the text is typed where your cursor is. Whisper runs locally."
 readme = "README.md"
-requires-python = "==3.11.9"
-dependencies = [
-    "ffmpeg>=1.4",
-    "keyboard>=0.13.5",
-    "numpy<=2.1.3",
-    "openai-whisper>=20240930",
-    "pyinstaller>=6.12.0",
-    "pystray>=0.19.5",
-    "scipy>=1.15.2",
-    "setuptools>=78.1.0",
-    "setuptools-rust>=1.11.1",
-    "sounddevice>=0.5.1",
-    "tiktoken>=0.9.0",
-    "torch>=2.6.0",
-    "torchaudio>=2.6.0",
-    "torchvision>=0.21.0",
-    "wheel>=0.45.1",
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jeff Luster" }]
+requires-python = ">=3.10,<3.14"
+keywords = ["whisper", "speech-to-text", "dictation", "voice", "transcription"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
+dependencies = [
+    "faster-whisper>=1.1",
+    "keyring>=25",
+    "numpy>=1.24",
+    "pillow>=10.1",
+    "pynput>=1.7.7",
+    "pystray>=0.19.5",
+    "sounddevice>=0.5",
+]
+
+[project.urls]
+Homepage = "https://github.com/jluster96/vibescribe"
+Issues = "https://github.com/jluster96/vibescribe/issues"
+
+[project.gui-scripts]
+vibescribe = "vibescribe.app:main"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.10",
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["vibescribe"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,167 @@
+"""Speech-to-text on a single background worker.
+
+All slow work (loading a model, transcribing, cloud requests) runs on one
+worker thread, in order. The UI thread and the hotkey thread only enqueue
+jobs, so neither ever blocks on Whisper.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from vibescribe import cloud
+from vibescribe.models import whisper_language
+from vibescribe.paths import app_data_dir
+
+log = logging.getLogger(__name__)
+
+# Keep Hugging Face quiet and private: no telemetry, and no progress bars,
+# which crash when there's no console (pythonw / the packaged app).
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+
+def models_dir() -> Path:
+    path = app_data_dir() / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@dataclass(frozen=True)
+class Request:
+    """Everything a transcription needs, captured when it was asked for."""
+
+    audio: np.ndarray
+    engine: str = "local"  # "local" or "cloud"
+    language: str = "en"
+    vocabulary: str = ""
+    cloud_base_url: str = cloud.DEFAULT_PROVIDER.base_url
+    cloud_model: str = cloud.DEFAULT_PROVIDER.model
+
+
+StatusCallback = Callable[[str], None]
+ResultCallback = Callable[[str | None, str | None], None]  # (text, error)
+
+
+class Transcriber:
+    def __init__(self, on_status: StatusCallback) -> None:
+        self._on_status = on_status
+        self._jobs: queue.Queue = queue.Queue()
+        self._model = None
+        self._model_name: str | None = None
+        self._load_error: str | None = None
+        self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
+        self._thread.start()
+
+    @property
+    def model_name(self) -> str | None:
+        return self._model_name
+
+    def load_model(self, name: str) -> None:
+        self._jobs.put(("load", name))
+
+    def transcribe(self, request: Request, on_done: ResultCallback) -> None:
+        self._jobs.put(("transcribe", request, on_done))
+
+    def shutdown(self) -> None:
+        self._jobs.put(None)
+
+    # --- worker -----------------------------------------------------------
+
+    def _run(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            try:
+                if job[0] == "load":
+                    self._load(job[1])
+                else:
+                    self._transcribe(job[1], job[2])
+            except Exception:  # keep the worker alive no matter what
+                log.exception("Transcriber job failed")
+
+    def _load(self, name: str) -> None:
+        if name == self._model_name and self._model is not None:
+            return
+        self._model = None
+        self._model_name = None
+        self._load_error = None
+        self._on_status(f"Loading {name} model…")
+        try:
+            # Imported here: it pulls in CTranslate2, which takes a moment, and
+            # the window should appear immediately.
+            from faster_whisper import WhisperModel
+
+            root = str(models_dir())
+            kwargs = {"device": "cpu", "compute_type": "int8", "download_root": root}
+            try:
+                # Offline-first: use the local copy without touching the network.
+                model = WhisperModel(name, local_files_only=True, **kwargs)
+            except Exception:
+                self._on_status(f"Downloading {name} model (one time only)…")
+                model = WhisperModel(name, **kwargs)
+            # Warm-up so the first real dictation isn't slower than the rest.
+            segments, _ = model.transcribe(np.zeros(8000, dtype=np.float32), language="en")
+            list(segments)
+        except Exception as exc:
+            log.exception("Failed to load model %s", name)
+            self._load_error = (
+                f"Couldn't load the {name} model. The first use of each model needs an "
+                f"internet connection to download it. ({exc})"
+            )
+            self._on_status("Model failed to load")
+            return
+        self._model = model
+        self._model_name = name
+        self._on_status("Ready")
+
+    def _transcribe(self, request: Request, on_done: ResultCallback) -> None:
+        self._on_status("Transcribing…")
+        try:
+            if request.engine == "cloud":
+                text = self._transcribe_cloud(request)
+            else:
+                text = self._transcribe_local(request)
+        except cloud.CloudError as exc:
+            on_done(None, str(exc))
+            return
+        except Exception as exc:
+            log.exception("Transcription failed")
+            on_done(None, f"Transcription failed: {exc}")
+            return
+        on_done(text, None)
+
+    def _transcribe_local(self, request: Request) -> str:
+        if self._model is None:
+            raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
+        segments, _ = self._model.transcribe(
+            request.audio,
+            language=whisper_language(request.language),
+            initial_prompt=request.vocabulary.strip() or None,
+            vad_filter=True,  # skip silence; reduces hallucinated text
+            condition_on_previous_text=False,
+            beam_size=5,
+        )
+        return "".join(segment.text for segment in segments).strip()
+
+    def _transcribe_cloud(self, request: Request) -> str:
+        key = cloud.get_api_key(request.cloud_base_url)
+        if not key:
+            raise cloud.CloudError("No API key set. Add one in Settings, or switch to Local.")
+        return cloud.transcribe(
+            request.audio,
+            base_url=request.cloud_base_url,
+            model=request.cloud_model,
+            api_key=key,
+            language=whisper_language(request.language),
+            prompt=request.vocabulary.strip() or None,
+        )

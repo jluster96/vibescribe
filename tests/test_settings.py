@@ -1,0 +1,75 @@
+import json
+
+import pytest
+
+from vibescribe import settings as store
+from vibescribe.hotkeys import DEFAULT_HOTKEY
+from vibescribe.settings import Settings
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "data" / "settings.json"
+
+
+def test_defaults_when_missing(path):
+    s = store.load(path)
+    assert s == Settings()
+    assert s.hotkey == DEFAULT_HOTKEY
+    assert s.engine == "local"
+
+
+def test_round_trip(path):
+    s = Settings(
+        hotkey="ctrl+shift+r",
+        auto_paste=True,
+        model="small",
+        language="auto",
+        device_name="USB Mic",
+        vocabulary="HundredX",
+    )
+    store.save(s, path)
+    assert store.load(path) == s
+
+
+def test_corrupt_file_falls_back_to_defaults(path):
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    assert store.load(path) == Settings()
+
+
+def test_invalid_values_are_replaced(path):
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {"hotkey": "+", "model": "huge", "language": "xx", "engine": "magic", "unknown_key": 1}
+        )
+    )
+    s = store.load(path)
+    assert s.hotkey == DEFAULT_HOTKEY
+    assert s.model == Settings().model
+    assert s.language == Settings().language
+    assert s.engine == "local"
+
+
+def test_migrates_legacy_settings(path, tmp_path):
+    legacy = tmp_path / "old" / "settings.json"
+    legacy.parent.mkdir()
+    # Format written by versions before 0.2.
+    legacy.write_text(
+        json.dumps({"hotkey": "ctrl+space", "auto_paste": True, "model": "large", "device_id": 1})
+    )
+    s = store.load(path, legacy_paths=(legacy,))
+    assert s.hotkey == "ctrl+space"
+    assert s.auto_paste is True
+    assert s.model == "large-v3"
+    assert s.device_name is None  # old index can't be trusted
+    assert path.exists()  # copied to the new location
+    assert not hasattr(s, "device_id")
+
+
+def test_new_file_wins_over_legacy(path, tmp_path):
+    store.save(Settings(model="tiny"), path)
+    legacy = tmp_path / "settings.json"
+    legacy.write_text(json.dumps({"model": "medium"}))
+    assert store.load(path, legacy_paths=(legacy,)).model == "tiny"

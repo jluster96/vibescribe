@@ -1,0 +1,156 @@
+"""Optional bring-your-own-key transcription through an OpenAI-compatible API.
+
+Off by default. Used only when the user switches the engine to "Cloud API"
+in Settings; audio is then sent to the endpoint they configured. API keys are
+kept in the OS credential store (Windows Credential Manager via ``keyring``),
+never in settings.json.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+import numpy as np
+
+from vibescribe import __version__
+from vibescribe.audio import to_wav_bytes
+
+log = logging.getLogger(__name__)
+
+KEYRING_SERVICE = "VibeScribe"
+TIMEOUT_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    base_url: str
+    model: str
+
+
+PROVIDERS: tuple[Provider, ...] = (
+    Provider("OpenAI", "https://api.openai.com/v1", "whisper-1"),
+    Provider("Groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo"),
+)
+DEFAULT_PROVIDER = PROVIDERS[0]
+
+
+class CloudError(RuntimeError):
+    """A cloud request failed; the message is shown to the user."""
+
+
+# --- API key storage ----------------------------------------------------------
+
+
+def _key_account(base_url: str) -> str:
+    # One key per provider host, so switching providers keeps both keys.
+    return urlparse(base_url).netloc or base_url
+
+
+def get_api_key(base_url: str) -> str | None:
+    try:
+        import keyring
+
+        return keyring.get_password(KEYRING_SERVICE, _key_account(base_url))
+    except Exception:
+        log.exception("Could not read API key from the credential store")
+        return None
+
+
+def set_api_key(base_url: str, key: str | None) -> None:
+    import keyring
+
+    account = _key_account(base_url)
+    if key:
+        keyring.set_password(KEYRING_SERVICE, account, key)
+    else:
+        try:
+            keyring.delete_password(KEYRING_SERVICE, account)
+        except keyring.errors.PasswordDeleteError:
+            pass
+
+
+# --- Request ------------------------------------------------------------------
+
+
+def build_multipart(fields: dict[str, str], file_bytes: bytes) -> tuple[bytes, str]:
+    """Encode form fields plus an audio.wav file as multipart/form-data."""
+    boundary = f"vibescribe-{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode()
+        )
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+        "Content-Type: audio/wav\r\n\r\n".encode()
+        + file_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def transcribe(
+    audio: np.ndarray,
+    base_url: str,
+    model: str,
+    api_key: str,
+    language: str | None = None,
+    prompt: str | None = None,
+) -> str:
+    fields = {"model": model, "response_format": "json"}
+    if language:
+        fields["language"] = language
+    if prompt:
+        fields["prompt"] = prompt
+    body, content_type = build_multipart(fields, to_wav_bytes(audio))
+
+    url = base_url.rstrip("/") + "/audio/transcriptions"
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": content_type,
+            "User-Agent": f"VibeScribe/{__version__}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise CloudError(_http_error_message(exc)) from exc
+    except urllib.error.URLError as exc:
+        host = urlparse(base_url).netloc or base_url
+        raise CloudError(f"Couldn't reach {host}: {exc.reason}") from exc
+    except (TimeoutError, ValueError) as exc:
+        raise CloudError(f"Transcription request failed: {exc}") from exc
+
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        raise CloudError("The API response didn't include any text")
+    return text.strip()
+
+
+def _http_error_message(exc: urllib.error.HTTPError) -> str:
+    detail = ""
+    try:
+        payload = json.loads(exc.read().decode("utf-8"))
+        error = payload.get("error", payload)
+        detail = error.get("message", "") if isinstance(error, dict) else str(error)
+    except Exception:
+        pass
+    if exc.code == 401:
+        return "The API key was rejected (401). Check it in Settings."
+    if exc.code == 429:
+        return "Rate limited or out of credits (429). " + detail
+    return f"API error {exc.code}: {detail or exc.reason}".strip()
