@@ -19,7 +19,7 @@ import numpy as np
 
 from vibescribe import cloud
 from vibescribe.models import whisper_language
-from vibescribe.paths import app_data_dir
+from vibescribe.paths import app_data_dir, store_python_data_dirs
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,17 @@ def models_dir() -> Path:
     path = app_data_dir() / "models"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def model_roots() -> list[Path]:
+    """Folders to look in for already-downloaded models, preferred first.
+
+    Includes folders a Microsoft Store Python run may have downloaded into, so
+    switching Python installs doesn't mean downloading models again.
+    """
+    roots = [models_dir()]
+    roots += [d / "models" for d in store_python_data_dirs() if (d / "models").is_dir()]
+    return list(dict.fromkeys(roots))
 
 
 @dataclass(frozen=True)
@@ -101,14 +112,20 @@ class Transcriber:
             # the window should appear immediately.
             from faster_whisper import WhisperModel
 
-            root = str(models_dir())
-            kwargs = {"device": "cpu", "compute_type": "int8", "download_root": root}
-            try:
-                # Offline-first: use the local copy without touching the network.
-                model = WhisperModel(name, local_files_only=True, **kwargs)
-            except Exception:
+            kwargs = {"device": "cpu", "compute_type": "int8"}
+            model = None
+            # Offline-first: use a local copy without touching the network.
+            for root in model_roots():
+                try:
+                    model = WhisperModel(
+                        name, download_root=str(root), local_files_only=True, **kwargs
+                    )
+                    break
+                except Exception:
+                    continue
+            if model is None:
                 self._on_status(f"Downloading {name} model (one time only)…")
-                model = WhisperModel(name, **kwargs)
+                model = WhisperModel(name, download_root=str(models_dir()), **kwargs)
             # Warm-up so the first real dictation isn't slower than the rest.
             segments, _ = model.transcribe(np.zeros(8000, dtype=np.float32), language="en")
             list(segments)

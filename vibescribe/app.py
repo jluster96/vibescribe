@@ -10,7 +10,7 @@ from pathlib import Path
 
 from vibescribe import __version__
 from vibescribe import settings as settings_store
-from vibescribe.paths import app_data_dir
+from vibescribe.paths import app_data_dir, store_python_data_dirs
 
 log = logging.getLogger("vibescribe")
 
@@ -44,7 +44,9 @@ def _enable_dpi_awareness() -> None:
 
 def _legacy_settings_paths() -> tuple[Path, ...]:
     """Where versions before 0.2 kept settings.json (the working directory)."""
-    candidates = [Path.cwd() / "settings.json"]
+    # Data a Microsoft Store Python run left in its redirected folder.
+    candidates = [d / "settings.json" for d in store_python_data_dirs()]
+    candidates.append(Path.cwd() / "settings.json")
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).parent / "settings.json")
     else:

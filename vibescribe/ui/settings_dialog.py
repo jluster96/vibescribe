@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tkinter as tk
+from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
@@ -10,6 +14,7 @@ from typing import TYPE_CHECKING
 from vibescribe import cloud
 from vibescribe.hotkeys import display_hotkey
 from vibescribe.models import LANGUAGES, MODELS
+from vibescribe.paths import visible_app_data_dir
 from vibescribe.settings import ENGINES
 from vibescribe.ui import theme
 from vibescribe.ui.widgets import ToggleSwitch
@@ -19,6 +24,16 @@ if TYPE_CHECKING:
 
 SYSTEM_DEFAULT_DEVICE = "System default"
 CUSTOM_PROVIDER = "Custom"
+
+
+def open_folder(path: Path) -> None:
+    """Open a folder in Explorer / Finder / the file manager."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
 
 
 class SettingsDialog:
@@ -89,6 +104,16 @@ class SettingsDialog:
         )
         device_box.bind("<<ComboboxSelected>>", lambda _e: self._on_device())
         field("Microphone", device_box)
+
+        data_dir = visible_app_data_dir()
+        ttk.Label(body, text=str(data_dir), style="Muted.TLabel", wraplength=300).grid(
+            row=row, column=1, sticky="w", pady=4
+        )
+        ttk.Label(body, text="Data folder").grid(row=row, column=0, sticky="w", padx=(0, 12))
+        ttk.Button(body, text="Open", command=lambda: open_folder(data_dir)).grid(
+            row=row, column=2, sticky="w", padx=(8, 0)
+        )
+        row += 1
 
         # --- Transcription ---------------------------------------------------
         section("Transcription")

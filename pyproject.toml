@@ -56,3 +56,8 @@ select = ["E", "F", "W", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+# Use a uv-managed Python. The Microsoft Store Python silently redirects
+# %APPDATA% writes into its own package folder, hiding settings and models.
+python-preference = "only-managed"

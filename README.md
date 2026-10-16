@@ -73,7 +73,9 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
 | Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
-Settings and logs are stored per user in `%APPDATA%\VibeScribe`.
+Settings, logs and models are stored per user in `%APPDATA%\VibeScribe`. **Settings → Data folder → Open** shows the exact location.
+
+> If you run from source with the **Microsoft Store** version of Python, Windows silently redirects that folder to `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_…\LocalCache\Roaming\VibeScribe`. `uv run` avoids this by using its own Python; with pip, a Python from python.org does too.
 
 ## Privacy and offline use
 
