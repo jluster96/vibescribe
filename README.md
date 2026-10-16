@@ -1,86 +1,142 @@
 # VibeScribe
 
-VibeScribe is a voice recording and transcription application that allows you to quickly record, play, and transcribe audio using OpenAI's Whisper speech recognition model.
+**Hold a key, speak, let go, and your words are typed wherever your cursor is.**
+
+VibeScribe is a push-to-talk dictation app for Windows. It runs OpenAI's Whisper speech recognition model locally on your computer (via [faster-whisper](https://github.com/SYSTRAN/faster-whisper)), so it works offline and your audio never leaves your machine. If you'd rather use a cloud API, you can bring your own key.
+
+<!-- Add a demo GIF here: docs/demo.gif -->
 
 ## Features
 
-- Modern dark-themed UI
-- Voice recording with audio playback
-- Automatic transcription using OpenAI's Whisper model
-- Global hotkey support to start/stop recording from any application
-- System tray integration
-- Auto-paste option to automatically paste transcriptions
-- Multiple Whisper model options (tiny, base, small, medium, large)
-- Audio device selection
-- Customizable hotkeys
+- **Push-to-talk anywhere.** Hold **Right Ctrl** in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
+- **Private and offline.** Transcription runs on your CPU. After a model's one-time download, no internet connection is needed.
+- **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
+- **Accurate with your vocabulary.** Add names and jargon ("HundredX, Kubernetes") so Whisper spells them right.
+- **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager, never in a file.
+- **Stays out of the way.** System tray icon and a small floating mic that turns pink while recording and amber while transcribing.
+- **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
-## Requirements
+## Install
 
-- Python 3.7+
-- Required packages (install using `pip install -r requirements.txt` or `uv run vibescribe.py`)
+### Download (recommended)
 
-## Installation
+1. Download the latest `VibeScribe-…-windows.zip` from [Releases](https://github.com/jluster96/vibescribe/releases).
+2. Unzip it anywhere and run `VibeScribe.exe`.
 
-1. Clone or download this repository
-2. Install the required packages:
-   ```
-   pip install -r requirements.txt
-   ```
-   (for uv users, go to next step)
-3. Run the application:
-   ```
-   python vibescribe.py
-   ```
-   For uv users:
-   ```
-   uv run vibescribe.py
-   ```
+The build is not code-signed yet, so Windows SmartScreen may warn you the first time. Choose **More info → Run anyway**.
 
-For Windows users, you can also use the installation script:
+### From source
+
+Requires Python 3.10 to 3.13. Pick either path.
+
+**With [uv](https://docs.astral.sh/uv/):**
+
+```bash
+git clone https://github.com/jluster96/vibescribe
+cd vibescribe
+uv run vibescribe
 ```
-powershell -ExecutionPolicy Bypass -File vibescribe_install.ps1
+
+**With pip:**
+
+```bash
+git clone https://github.com/jluster96/vibescribe
+cd vibescribe
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m vibescribe
 ```
+
+You can also `pip install .` to get a `vibescribe` command. On Windows, `run.bat` launches the app without a console window, using uv if it's installed and plain Python otherwise.
 
 ## Usage
 
-1. Click "Record" to start recording audio
-2. Click "Stop Recording" to stop recording
-3. Click "Play" to listen to the recorded audio
-4. Click "Transcribe" to transcribe the audio to text
-5. The transcription will appear in the text box and be copied to your clipboard
-6. If auto-paste is enabled, the transcription will automatically be pasted
+1. Start VibeScribe. The first launch downloads the default `base` model (~145 MB); the status line shows progress.
+2. Click into any text field, **hold Right Ctrl**, speak, and release.
+3. The text appears in VibeScribe's history and on your clipboard. Turn on **auto-paste** in Settings (⚙) to have it typed for you.
 
-### Hotkeys
+You can also use the **Record**, **Play** and **Transcribe** buttons in the window.
 
-By default, pressing Ctrl+Space will start recording, and releasing it will stop recording and automatically transcribe. You can customize this hotkey in the settings.
+Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
 
 ## Settings
 
-Click the gear icon (⚙) to access settings:
+| Setting | What it does |
+| --- | --- |
+| Paste into the active app | Types the transcription where your cursor is, as well as copying it |
+| Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
+| Microphone | Input device, or the system default |
+| Engine | **Local (offline)** or **Cloud API (your key)** |
+| Language | A specific language, or auto-detect |
+| Custom words | Names and terms Whisper should spell correctly |
+| Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
+| Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
-- **Enable Auto-Paste**: Automatically paste transcriptions when completed
-- **Shortcut Key**: Customize the global hotkey for recording
-- **Audio Input Device**: Select your preferred microphone/speaker
-- **Whisper Model**: Choose the Whisper model to use for transcription:
-  - **tiny**: 39M parameters, ~1GB VRAM, fastest
-  - **base**: 74M parameters, ~1GB VRAM, fast
-  - **small**: 244M parameters, ~2GB VRAM, balanced
-  - **medium**: 769M parameters, ~5GB VRAM, accurate
-  - **large**: 1550M parameters, ~10GB VRAM, most accurate
+Settings and logs are stored per user in `%APPDATA%\VibeScribe`.
 
-## Project Structure
+## Privacy and offline use
 
-- `vibescribe.py` - Main entry point
-- `vibescribe/` - Package directory
-  - `__init__.py` - Package initialization
-  - `app.py` - Main application class
-  - `components.py` - UI components like ToggleSwitch
-  - `styles.py` - UI styling code
-  - `utils.py` - Helper functions
-- `toggleon.png` and `toggleoff.png` - Toggle switch images
-- `settings.json` - User settings file (created on first run)
-- `vibescribe_icon` - Application icon
+- **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
+- **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to `%APPDATA%\VibeScribe\models`. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
+- **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
+
+## How it works
+
+```mermaid
+flowchart LR
+    K[Global hotkey<br/>pynput] -->|hold / release| UI[Tk main thread]
+    UI -->|start / stop| R[Recorder<br/>16 kHz mono, in memory]
+    R -->|audio| W[Transcription worker]
+    W -->|local| FW[faster-whisper<br/>int8 on CPU]
+    W -->|optional| API[OpenAI-compatible API]
+    W -->|text| UI
+    UI --> C[Clipboard + auto-paste]
+```
+
+Tk is only touched on the main thread. The hotkey listener, the transcription worker and the tray icon run on their own threads and hand results back through a queue, so the window never freezes while a model loads or transcribes.
+
+```
+vibescribe/
+  app.py            entry point: logging, DPI awareness, main loop
+  audio.py          recording, playback, resampling
+  transcriber.py    background worker, local model loading
+  cloud.py          optional OpenAI-compatible API client
+  hotkeys.py        push-to-talk state machine + pynput listener
+  settings.py       settings dataclass, load/save, migration
+  models.py         model and language choices
+  ui/               main window, settings dialog, overlay, theme
+tests/              unit tests (no microphone or GPU needed)
+```
+
+## Development
+
+```bash
+uv sync                      # or: pip install -r requirements.txt pytest ruff
+uv run pytest                # tests
+uv run ruff check .          # lint
+uv run ruff format .         # format
+uv run pyinstaller VibeScribe.spec   # build dist/VibeScribe/VibeScribe.exe
+```
+
+CI runs lint and tests on Windows and Linux, checks the plain-pip install, and builds the Windows app on every push. Pushing a tag like `v0.2.0` publishes a release with the zipped build.
+
+After changing dependencies in `pyproject.toml`, refresh the lockfile and `requirements.txt`:
+
+```bash
+uv lock
+uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o requirements.txt
+```
+
+## Roadmap
+
+- macOS support (the code is structured for it; help testing is welcome)
+- Optional GPU acceleration (CUDA)
+- Live input-level meter and recording timer
+- Restore the previous clipboard contents after auto-paste
+- Close to tray instead of quitting
+- Searchable transcription history
 
 ## License
 
-MIT License 
+[MIT](LICENSE)

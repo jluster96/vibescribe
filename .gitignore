@@ -8,6 +8,16 @@ wheels/
 
 # Virtual environments
 .venv
+venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Personal data: never commit recordings, settings or logs
+*.wav
+settings.json
+*.log
 
 # Executables
 *.exe
