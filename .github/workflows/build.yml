@@ -1,0 +1,71 @@
+name: Build
+
+# Builds the Windows and macOS apps, checks that each one starts, and uploads
+# each as a zip artifact. CI calls this on every push, Release on version tags.
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: Version part of the zip names, e.g. v0.3.0
+        type: string
+        required: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest
+      - run: uv run pyinstaller --noconfirm VibeScribe.spec
+      - name: Check the build contains its assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist/VibeScribe/VibeScribe.exe",
+            "dist/VibeScribe/_internal/vibescribe/assets/toggle_on.png",
+            "dist/VibeScribe/_internal/faster_whisper/assets/silero_vad_v6.onnx"
+          )
+          foreach ($f in $required) { if (-not (Test-Path $f)) { throw "Missing $f" } }
+      - name: Check the app starts
+        run: uv run python scripts/smoke_test.py dist/VibeScribe/VibeScribe.exe
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/VibeScribe -DestinationPath VibeScribe-${{ inputs.label }}-windows.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VibeScribe-windows
+          path: VibeScribe-${{ inputs.label }}-windows.zip
+
+  # Apple Silicon only (macos-latest is arm64). The app is signed ad hoc, not
+  # with a Developer ID, so macOS blocks it until the user allows it once.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest
+      - run: uv run pyinstaller --noconfirm VibeScribe.spec
+      - name: Check the build contains its assets
+        run: |
+          app=dist/VibeScribe.app
+          test -x "$app/Contents/MacOS/VibeScribe"
+          for f in toggle_on.png silero_vad_v6.onnx; do
+            find "$app" -name "$f" | grep -q . || { echo "Missing $f"; exit 1; }
+          done
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+      - name: Sign ad hoc
+        run: |
+          codesign --force --deep --sign - dist/VibeScribe.app
+          codesign --verify --deep --strict --verbose=2 dist/VibeScribe.app
+      - name: Check the app starts
+        run: uv run python scripts/smoke_test.py dist/VibeScribe.app/Contents/MacOS/VibeScribe
+      - name: Zip
+        # ditto keeps the bundle's symlinks and signature intact; zip does not.
+        run: ditto -c -k --keepParent dist/VibeScribe.app VibeScribe-${{ inputs.label }}-macos-arm64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VibeScribe-macos-arm64
+          path: VibeScribe-${{ inputs.label }}-macos-arm64.zip

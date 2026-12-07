@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import tkinter as tk
 from logging.handlers import RotatingFileHandler
@@ -13,6 +14,10 @@ from vibescribe import settings as settings_store
 from vibescribe.paths import app_data_dir, store_python_data_dirs
 
 log = logging.getLogger("vibescribe")
+
+# CI sets this to check that a packaged build starts: the app opens its window,
+# runs the event loop for a few seconds, then quits normally.
+SMOKE_TEST_ENV = "VIBESCRIBE_SMOKE_TEST"
 
 
 def _setup_logging() -> Path:
@@ -75,7 +80,10 @@ def main() -> None:
 
     root.report_callback_exception = report_callback_exception
     try:
-        MainWindow(root, settings, scale=scale)
+        window = MainWindow(root, settings, scale=scale)
+        if os.environ.get(SMOKE_TEST_ENV):
+            log.info("Smoke test: quitting in 5 seconds")
+            root.after(5000, window.quit)
         root.mainloop()
     except Exception:
         log.exception("VibeScribe crashed")
