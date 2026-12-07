@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -29,7 +29,11 @@ jobs:
 
   # The project must also install and run with plain pip, no uv.
   test-pip:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -39,6 +43,9 @@ jobs:
       - run: python -m pip install --no-deps .
       - run: python -m pip install pytest
       - run: python -c "import vibescribe.app, vibescribe.ui.main_window"
+      - name: Check the macOS backends import
+        if: runner.os == 'macOS'
+        run: python -c "import tkinter, pynput.keyboard, pystray, HIServices; print(tkinter.TkVersion)"
       - run: python -m pytest -v
 
   build:

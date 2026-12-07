@@ -63,6 +63,10 @@ def main() -> None:
 
     root = tk.Tk()
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+    if sys.platform == "darwin":
+        # Tk on macOS treats a point as one screen pixel, so the font sizes,
+        # chosen for Windows' 96 dpi, would come out about 25% small.
+        root.tk.call("tk", "scaling", 96 / 72)
 
     from vibescribe.ui.main_window import MainWindow
 

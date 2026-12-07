@@ -1,10 +1,13 @@
+import sys
+
 import pytest
 
 from vibescribe.hotkeys import (
-    DEFAULT_HOTKEY,
     HotkeyError,
     HotkeyMatcher,
     captured_hotkey,
+    char_key_name,
+    default_hotkey,
     display_hotkey,
     format_hotkey,
     parse_hotkey,
@@ -33,8 +36,51 @@ class TestParse:
             parse_hotkey(bad)
 
     def test_display(self):
-        assert display_hotkey("right ctrl") == "Right Ctrl"
-        assert display_hotkey("ctrl+shift+r") == "Ctrl + Shift + R"
+        assert display_hotkey("right ctrl", platform="win32") == "Right Ctrl"
+        assert display_hotkey("ctrl+shift+r", platform="win32") == "Ctrl + Shift + R"
+        assert display_hotkey("win+page down", platform="linux") == "Win + Page Down"
+
+    def test_display_uses_mac_names_on_macos(self):
+        assert display_hotkey("right alt", platform="darwin") == "Right Option"
+        assert display_hotkey("ctrl+win+d", platform="darwin") == "Control + Cmd + D"
+        assert display_hotkey("shift+page down", platform="darwin") == "Shift + Page Down"
+
+
+class TestDefaultHotkey:
+    def test_right_ctrl_on_windows_and_linux(self):
+        assert default_hotkey("win32") == "right ctrl"
+        assert default_hotkey("linux") == "right ctrl"
+
+    def test_right_option_on_macos(self):
+        # Mac laptop keyboards have no Right Ctrl.
+        assert default_hotkey("darwin") == "right alt"
+        assert parse_hotkey(default_hotkey("darwin")) == ("right alt",)
+
+
+class TestCharKeyName:
+    def test_windows_vk_wins_over_control_character(self):
+        assert char_key_name(0x43, "\x03", platform="win32") == "c"
+        assert char_key_name(0x35, "5", platform="win32") == "5"
+
+    def test_macos_uses_character_when_plain(self):
+        assert char_key_name(2, "d", platform="darwin") == "d"
+        assert char_key_name(2, "D", platform="darwin") == "d"
+
+    def test_macos_falls_back_to_keycode_under_option(self):
+        assert char_key_name(2, "∂", platform="darwin") == "d"
+        assert char_key_name(8, "\x03", platform="darwin") == "c"
+
+    def test_macos_keycodes_are_not_ascii(self):
+        # macOS key code 0x31 is Space, not "1" as a Windows vk would be.
+        assert char_key_name(0x31, " ", platform="darwin") == " "
+        assert char_key_name(0x41, None, platform="darwin") == "vk65"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pynput backend")
+def test_macos_layout_workaround_targets_pynput():
+    from pynput.keyboard import _darwin
+
+    assert callable(_darwin.keycode_context)
 
 
 class TestCapture:
@@ -50,7 +96,7 @@ class TestModifierOnlyHotkey:
     """Default push-to-talk: hold Right Ctrl."""
 
     def setup_method(self):
-        self.m = HotkeyMatcher(DEFAULT_HOTKEY)
+        self.m = HotkeyMatcher("right ctrl")
 
     def test_hold_and_release(self):
         assert self.m.key_down("right ctrl") == "arm"

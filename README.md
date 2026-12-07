@@ -2,18 +2,18 @@
 
 **Hold a key, speak, let go, and your words are typed wherever your cursor is.**
 
-VibeScribe is a push-to-talk dictation app for Windows. It runs OpenAI's Whisper speech recognition model locally on your computer (via [faster-whisper](https://github.com/SYSTRAN/faster-whisper)), so it works offline and your audio never leaves your machine. If you'd rather use a cloud API, you can bring your own key.
+VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI's Whisper speech recognition model locally on your computer (via [faster-whisper](https://github.com/SYSTRAN/faster-whisper)), so it works offline and your audio never leaves your machine. If you'd rather use a cloud API, you can bring your own key.
 
 <!-- Add a demo GIF here: docs/demo.gif -->
 
 ## Features
 
-- **Push-to-talk anywhere.** Hold **Right Ctrl** in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
+- **Push-to-talk anywhere.** Hold **Right Ctrl** (**Right Option** on a Mac) in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
 - **Private and offline.** Transcription runs on your CPU. After a model's one-time download, no internet connection is needed.
 - **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
 - **Accurate with your vocabulary.** Add names and jargon ("HundredX, Kubernetes") so Whisper spells them right.
-- **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager, never in a file.
-- **Stays out of the way.** System tray icon and a small floating mic that turns pink while recording and amber while transcribing.
+- **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager or the macOS Keychain, never in a file.
+- **Stays out of the way.** System tray icon (the Dock on a Mac) and a small floating mic that turns pink while recording and amber while transcribing.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -48,17 +48,28 @@ pip install -r requirements.txt
 python -m vibescribe
 ```
 
+On a Mac, use `source .venv/bin/activate` instead of `.venv\Scripts\activate`. If you use Homebrew's Python, install Tk support first with `brew install python-tk`.
+
 You can also `pip install .` to get a `vibescribe` command. On Windows, `run.bat` launches the app without a console window, using uv if it's installed and plain Python otherwise.
+
+### macOS
+
+There is no prebuilt Mac app yet, so run it from source as above (`uv run vibescribe` is easiest). The first time, macOS asks for two permissions, granted to the app you launched it from (Terminal, iTerm, VS Code...):
+
+- **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe opens the prompt; allow it in **System Settings → Privacy & Security → Accessibility**, then restart VibeScribe. If the key still does nothing, also allow it under **Input Monitoring**.
+- **Microphone**, asked the first time you record.
+
+There's no menu bar icon on macOS. Use the Dock icon to bring the window back, **VibeScribe → Settings…** (⌘,) for settings, and ⌘Q to quit.
 
 ## Usage
 
 1. Start VibeScribe. The first launch downloads the default `base` model (~145 MB); the status line shows progress.
-2. Click into any text field, **hold Right Ctrl**, speak, and release.
+2. Click into any text field, **hold Right Ctrl** (**Right Option** on a Mac), speak, and release.
 3. The text appears in VibeScribe's history and on your clipboard. Turn on **auto-paste** in Settings (⚙) to have it typed for you.
 
 You can also use the **Record**, **Play** and **Transcribe** buttons in the window.
 
-Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
+Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
 
 ## Settings
 
@@ -73,14 +84,14 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
 | Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
-Settings, logs and models are stored per user in `%APPDATA%\VibeScribe`. **Settings → Data folder → Open** shows the exact location.
+Settings, logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
 
 > If you run from source with the **Microsoft Store** version of Python, Windows silently redirects that folder to `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_…\LocalCache\Roaming\VibeScribe`. `uv run` avoids this by using its own Python; with pip, a Python from python.org does too.
 
 ## Privacy and offline use
 
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
-- **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to `%APPDATA%\VibeScribe\models`. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
+- **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
 ## How it works
@@ -96,7 +107,7 @@ flowchart LR
     UI --> C[Clipboard + auto-paste]
 ```
 
-Tk is only touched on the main thread. The hotkey listener, the transcription worker and the tray icon run on their own threads and hand results back through a queue, so the window never freezes while a model loads or transcribes.
+Tk is only touched on the main thread. The hotkey listener, the transcription worker and the tray icon (Windows and Linux only; macOS requires AppKit on the main thread, which Tk owns) run on their own threads and hand results back through a queue, so the window never freezes while a model loads or transcribes.
 
 ```
 vibescribe/
@@ -121,7 +132,7 @@ uv run ruff format .         # format
 uv run pyinstaller VibeScribe.spec   # build dist/VibeScribe/VibeScribe.exe
 ```
 
-CI runs lint and tests on Windows and Linux, checks the plain-pip install, and builds the Windows app on every push. Pushing a tag like `v0.2.0` publishes a release with the zipped build.
+CI runs lint and tests on Windows, macOS and Linux, checks the plain-pip install on Windows and macOS, and builds the Windows app on every push. Pushing a tag like `v0.2.0` publishes a release with the zipped build.
 
 After changing dependencies in `pyproject.toml`, refresh the lockfile and `requirements.txt`:
 
@@ -132,7 +143,7 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 
 ## Roadmap
 
-- macOS support (the code is structured for it; help testing is welcome)
+- A packaged, signed macOS app
 - Optional GPU acceleration (CUDA)
 - Live input-level meter and recording timer
 - Restore the previous clipboard contents after auto-paste
