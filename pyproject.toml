@@ -1,6 +1,6 @@
 [project]
 name = "vibescribe"
-version = "0.2.0"
+version = "0.3.0"
 description = "Push-to-talk voice dictation for Windows and macOS. Hold a key, speak, and the text is typed where your cursor is. Whisper runs locally."
 readme = "README.md"
 license = "MIT"
