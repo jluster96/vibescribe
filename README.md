@@ -20,10 +20,10 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 
 ### Download (recommended)
 
-1. Download the latest `VibeScribe-…-windows.zip` from [Releases](https://github.com/jluster96/vibescribe/releases).
-2. Unzip it anywhere and run `VibeScribe.exe`.
+From [Releases](https://github.com/jluster96/vibescribe/releases), download the latest:
 
-The build is not code-signed yet, so Windows SmartScreen may warn you the first time. Choose **More info → Run anyway**.
+- **Windows:** `VibeScribe-…-windows.zip`. Unzip it anywhere and run `VibeScribe.exe`. The build is not code-signed yet, so Windows SmartScreen may warn you the first time. Choose **More info → Run anyway**.
+- **Mac (Apple Silicon):** `VibeScribe-…-macos-arm64.zip`. Unzip it and drag `VibeScribe.app` to Applications. It isn't signed with an Apple Developer ID yet, so macOS blocks it the first time: open it, choose **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run `xattr -dr com.apple.quarantine /Applications/VibeScribe.app` once in Terminal. Intel Macs: run from source for now.
 
 ### From source
 
@@ -54,10 +54,12 @@ You can also `pip install .` to get a `vibescribe` command. On Windows, `run.bat
 
 ### macOS
 
-There is no prebuilt Mac app yet, so run it from source as above (`uv run vibescribe` is easiest). The first time, macOS asks for two permissions, granted to the app you launched it from (Terminal, iTerm, VS Code...):
+The first time, macOS asks for two permissions. With the downloaded app they're granted to VibeScribe; when running from source they go to the app you launched it from (Terminal, iTerm, VS Code...):
 
 - **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe opens the prompt; allow it in **System Settings → Privacy & Security → Accessibility**, then restart VibeScribe. If the key still does nothing, also allow it under **Input Monitoring**.
 - **Microphone**, asked the first time you record.
+
+Because the downloaded app isn't signed with a Developer ID, macOS treats each new version as a different app: after updating, remove VibeScribe from the Accessibility list and allow it again.
 
 There's no menu bar icon on macOS. Use the Dock icon to bring the window back, **VibeScribe → Settings…** (⌘,) for settings, and ⌘Q to quit.
 
@@ -129,10 +131,10 @@ uv sync                      # or: pip install -r requirements.txt pytest ruff
 uv run pytest                # tests
 uv run ruff check .          # lint
 uv run ruff format .         # format
-uv run pyinstaller VibeScribe.spec   # build dist/VibeScribe/VibeScribe.exe
+uv run pyinstaller VibeScribe.spec   # build the app for this OS, in dist/
 ```
 
-CI runs lint and tests on Windows, macOS and Linux, checks the plain-pip install on Windows and macOS, and builds the Windows app on every push. Pushing a tag like `v0.2.0` publishes a release with the zipped build.
+CI runs lint and tests on Windows, macOS and Linux, checks the plain-pip install on Windows and macOS, and builds the Windows and macOS apps on every pull request and every push to `main`, checking that each one starts (`scripts/smoke_test.py`). Pushing a tag like `v0.3.0` publishes a release with both zipped builds.
 
 After changing dependencies in `pyproject.toml`, refresh the lockfile and `requirements.txt`:
 
@@ -143,7 +145,7 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 
 ## Roadmap
 
-- A packaged, signed macOS app
+- A signed and notarized macOS app, and an Intel Mac build
 - Optional GPU acceleration (CUDA)
 - Live input-level meter and recording timer
 - Restore the previous clipboard contents after auto-paste

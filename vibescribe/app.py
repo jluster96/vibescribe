@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
+import os
 import sys
 import tkinter as tk
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -13,6 +16,10 @@ from vibescribe import settings as settings_store
 from vibescribe.paths import app_data_dir, store_python_data_dirs
 
 log = logging.getLogger("vibescribe")
+
+# CI sets this to check that a packaged build starts: the app opens its window,
+# runs the event loop for a few seconds, then quits normally.
+SMOKE_TEST_ENV = "VIBESCRIBE_SMOKE_TEST"
 
 
 def _setup_logging() -> Path:
@@ -54,12 +61,37 @@ def _legacy_settings_paths() -> tuple[Path, ...]:
     return tuple(candidates)
 
 
+def _smoke_check() -> None:
+    """Exercise what a model load would, without the download. Logs ERROR on failure."""
+    try:
+        import importlib.metadata
+
+        import ctranslate2  # noqa: F401
+        import hf_xet  # noqa: F401
+        from faster_whisper import WhisperModel  # noqa: F401
+
+        # huggingface_hub only uses hf_xet (fast downloads) if its metadata is
+        # present; this raises PackageNotFoundError if the build left it out.
+        importlib.metadata.version("hf_xet")
+        # Creating a lock starts a child process on macOS (the resource tracker),
+        # which used to relaunch the packaged app. smoke_test.py counts starts.
+        multiprocessing.RLock()
+        log.info("Smoke test: speech engine imports OK")
+    except Exception:
+        log.exception("Smoke test: speech engine check failed")
+
+
 def main() -> None:
     log_path = _setup_logging()
     log.info("Starting VibeScribe %s (log: %s)", __version__, log_path)
     _enable_dpi_awareness()
 
     settings = settings_store.load(legacy_paths=_legacy_settings_paths())
+    smoke_test = bool(os.environ.get(SMOKE_TEST_ENV))
+    if smoke_test:
+        # Don't download a model: the check must not depend on Hugging Face
+        # being reachable. _smoke_check() covers what loading would exercise.
+        settings = replace(settings, engine="cloud")
 
     root = tk.Tk()
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
@@ -75,7 +107,11 @@ def main() -> None:
 
     root.report_callback_exception = report_callback_exception
     try:
-        MainWindow(root, settings, scale=scale)
+        window = MainWindow(root, settings, scale=scale)
+        if smoke_test:
+            _smoke_check()
+            log.info("Smoke test: quitting in 5 seconds")
+            root.after(5000, window.quit)
         root.mainloop()
     except Exception:
         log.exception("VibeScribe crashed")

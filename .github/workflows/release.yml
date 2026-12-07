@@ -1,6 +1,7 @@
 name: Release
 
-# Push a tag like v0.2.0 to build the Windows app and publish a GitHub release.
+# Push a tag like v0.3.0 to build the Windows and macOS apps and publish a
+# GitHub release with both zips.
 on:
   push:
     tags: ["v*"]
@@ -9,18 +10,21 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      label: ${{ github.ref_name }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --locked
-      - run: uv run pytest
-      - run: uv run pyinstaller --noconfirm VibeScribe.spec
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive -Path dist/VibeScribe -DestinationPath VibeScribe-${{ github.ref_name }}-windows.zip
+      - uses: actions/download-artifact@v7
+        with:
+          path: release
+          merge-multiple: true
+      - run: ls -l release
       - uses: softprops/action-gh-release@v3
         with:
-          files: VibeScribe-${{ github.ref_name }}-windows.zip
+          files: release/*.zip
           generate_release_notes: true
