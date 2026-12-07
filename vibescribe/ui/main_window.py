@@ -3,12 +3,16 @@
 Threading model: Tk is only touched on the main thread. The hotkey listener,
 the transcription worker and the tray icon run on their own threads and hand
 work over with ``post()``, which queues a callable for the main loop.
+
+On macOS there is no tray icon: AppKit only runs on the main thread, which Tk
+already owns. The Dock icon and the app menu take its place.
 """
 
 from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 import tkinter as tk
 from collections.abc import Callable
@@ -20,7 +24,13 @@ from PIL import ImageTk
 
 from vibescribe import audio
 from vibescribe import settings as settings_store
-from vibescribe.hotkeys import HotkeyCapture, HotkeyError, HotkeyListener, display_hotkey
+from vibescribe.hotkeys import (
+    HotkeyCapture,
+    HotkeyError,
+    HotkeyListener,
+    accessibility_trusted,
+    display_hotkey,
+)
 from vibescribe.paths import asset
 from vibescribe.settings import Settings
 from vibescribe.transcriber import Request, Transcriber
@@ -50,6 +60,9 @@ class MainWindow:
         self._tray = None
         self._closing = False
         self._pending = 0  # transcriptions in flight
+        # macOS: hotkey and auto-paste need Accessibility permission. Asking
+        # shows the system dialog the first time.
+        self._needs_accessibility = not accessibility_trusted(prompt=True)
 
         root.title("VibeScribe")
         root.geometry(f"{self._px(760)}x{self._px(560)}")
@@ -80,7 +93,10 @@ class MainWindow:
             log.exception("Could not start the global hotkey listener")
             self._set_status("Global hotkey unavailable; use the Record button")
 
-        self._start_tray()
+        if sys.platform == "darwin":
+            self._setup_macos_app_menu()
+        else:
+            self._start_tray()
         root.after(POLL_MS, self._drain_ui_queue)
 
     # --- threading -------------------------------------------------------
@@ -188,6 +204,12 @@ class MainWindow:
         self.text.configure(yscrollcommand=scrollbar.set)
 
     def _update_hint(self) -> None:
+        if self._needs_accessibility:
+            self.hint_var.set(
+                "To use the hotkey, allow VibeScribe in System Settings > Privacy & Security"
+                " > Accessibility, then restart it"
+            )
+            return
         self.hint_var.set(f"Hold {display_hotkey(self.settings.hotkey)} anywhere to dictate")
 
     def _set_status(self, text: str) -> None:
@@ -339,7 +361,7 @@ class MainWindow:
             from pynput.keyboard import Controller, Key
 
             keyboard = Controller()
-            with keyboard.pressed(Key.ctrl):
+            with keyboard.pressed(Key.cmd if sys.platform == "darwin" else Key.ctrl):
                 keyboard.tap("v")
         except Exception:
             log.exception("Auto-paste failed")
@@ -432,6 +454,15 @@ class MainWindow:
     def _on_map(self, event: tk.Event) -> None:
         if event.widget is self.root:
             self.overlay.hide()
+
+    def _setup_macos_app_menu(self) -> None:
+        """Wire the Dock icon and the app menu's Settings and Quit items."""
+        try:
+            self.root.createcommand("tk::mac::ReopenApplication", self.show_window)
+            self.root.createcommand("tk::mac::ShowPreferences", self.open_settings)
+            self.root.createcommand("tk::mac::Quit", self.quit)
+        except tk.TclError:
+            log.debug("Could not set up the macOS app menu", exc_info=True)
 
     def _start_tray(self) -> None:
         try:

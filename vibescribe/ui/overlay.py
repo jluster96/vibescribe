@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from collections.abc import Callable
 
@@ -46,7 +47,9 @@ class MicOverlay:
         menu.add_command(label="Open VibeScribe", command=on_open)
         menu.add_separator()
         menu.add_command(label="Exit", command=on_exit)
-        self._label.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+        # Tk on macOS reports the right button as Button-2.
+        right_click = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
+        self._label.bind(right_click, lambda e: menu.tk_popup(e.x_root, e.y_root))
 
         self.set_state("idle")
         x = (root.winfo_screenwidth() - size) // 2

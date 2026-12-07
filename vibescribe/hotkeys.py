@@ -6,20 +6,33 @@ real key events through pynput, which is imported lazily.
 
 Hotkeys are strings like ``"right ctrl"`` or ``"ctrl+shift+r"``. Generic
 modifiers (``ctrl``, ``alt``, ``shift``, ``win``) match either side;
-``left ...`` / ``right ...`` match only that key.
+``left ...`` / ``right ...`` match only that key. On macOS, ``alt`` is the
+Option key and ``win`` is Command.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import sys
 import threading
 from collections.abc import Callable, Iterable
 
 log = logging.getLogger(__name__)
 
-# Holding Right Ctrl alone does nothing in Windows or common apps, takes one
-# finger, and types no character, so it needs no suppression.
-DEFAULT_HOTKEY = "right ctrl"
+
+def default_hotkey(platform: str = sys.platform) -> str:
+    """The out-of-the-box push-to-talk key for an OS.
+
+    Holding Right Ctrl alone does nothing in Windows or common apps, takes one
+    finger, and types no character, so it needs no suppression. Mac laptop
+    keyboards have no Right Ctrl, so Macs use Right Option, which is equally
+    inert when held alone.
+    """
+    return "right alt" if platform == "darwin" else "right ctrl"
+
+
+DEFAULT_HOTKEY = default_hotkey()
 
 # How long a modifier-only hotkey must be held before recording starts. This
 # keeps shortcuts like Right Ctrl+C working: pressing C within the delay
@@ -91,13 +104,28 @@ def format_hotkey(tokens: Iterable[str]) -> str:
     return "+".join(_order(tokens))
 
 
-def display_hotkey(text: str) -> str:
-    """Human-readable form, e.g. ``"right ctrl"`` -> ``"Right Ctrl"``."""
+_MAC_LABELS = {"ctrl": "Control", "alt": "Option", "win": "Cmd"}
+
+
+def _display_token(token: str, platform: str) -> str:
+    if len(token) == 1:
+        return token.upper()
+    side, _, base = token.rpartition(" ")
+    if platform == "darwin" and base in _MAC_LABELS:
+        return " ".join(filter(None, (side.title(), _MAC_LABELS[base])))
+    return token.title()
+
+
+def display_hotkey(text: str, platform: str = sys.platform) -> str:
+    """Human-readable form, e.g. ``"right ctrl"`` -> ``"Right Ctrl"``.
+
+    On macOS modifiers use Mac names: ``"right alt"`` -> ``"Right Option"``.
+    """
     try:
         tokens = parse_hotkey(text)
     except HotkeyError:
         return text
-    return " + ".join(t.title() if len(t) > 1 else t.upper() for t in tokens)
+    return " + ".join(_display_token(t, platform) for t in tokens)
 
 
 def is_modifier_only(tokens: Iterable[str]) -> bool:
@@ -211,15 +239,81 @@ def key_name(key) -> str | None:  # noqa: ANN001 - pynput Key or KeyCode
         return special[key]
     if isinstance(key, keyboard.Key):
         return _normalize_token(key.name.replace("_", " "))
-    vk = getattr(key, "vk", None)
-    # Windows virtual-key codes for letters and digits. These are reliable even
-    # when Ctrl is held, which turns key.char into a control character.
-    if vk is not None and (0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39):
+    return char_key_name(getattr(key, "vk", None), getattr(key, "char", None))
+
+
+# macOS key codes for letters and digits (physical positions on an ANSI
+# keyboard). Unlike Windows virtual-key codes they are not ASCII.
+_MAC_KEYCODES = {
+    0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v",
+    11: "b", 12: "q", 13: "w", 14: "e", 15: "r", 16: "y", 17: "t", 18: "1", 19: "2",
+    20: "3", 21: "4", 22: "6", 23: "5", 25: "9", 26: "7", 28: "8", 29: "0", 31: "o",
+    32: "u", 34: "i", 35: "p", 37: "l", 38: "j", 40: "k", 45: "n", 46: "m",
+}  # fmt: skip
+
+
+def char_key_name(vk: int | None, char: str | None, platform: str = sys.platform) -> str | None:
+    """Name a non-special key from its key code and the character it typed."""
+    if platform == "darwin":
+        # Option and Ctrl change the character (Option+D types "∂"), so fall
+        # back to the key code when the character isn't a plain letter or digit.
+        if char and char.isascii() and char.isalnum():
+            return char.lower()
+        if vk in _MAC_KEYCODES:
+            return _MAC_KEYCODES[vk]
+    elif vk is not None and (0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39):
+        # Windows virtual-key codes (and X keysyms) for letters and digits.
+        # These are reliable even when Ctrl turns the character into a
+        # control character.
         return chr(vk).lower()
-    char = getattr(key, "char", None)
     if char and char.isprintable():
         return char.lower()
     return f"vk{vk}" if vk is not None else None
+
+
+def _prepare_macos_listener() -> None:
+    """Read the keyboard layout on the main thread before pynput needs it.
+
+    pynput's macOS listener reads the layout when its thread starts, and macOS
+    14+ kills the process when those input-source APIs are called off the main
+    thread. Read it once here (``start()`` runs on the Tk main thread) and give
+    pynput the cached value.
+    """
+    if sys.platform != "darwin":
+        return
+    from pynput.keyboard import _darwin
+
+    if getattr(_darwin, "_vibescribe_layout", None) is not None:
+        return
+    with _darwin.keycode_context() as layout:
+        pass
+
+    @contextlib.contextmanager
+    def cached_keycode_context():
+        yield layout
+
+    _darwin.keycode_context = cached_keycode_context
+    _darwin._vibescribe_layout = layout
+
+
+def accessibility_trusted(prompt: bool = False) -> bool:
+    """Whether macOS lets this app watch the keyboard and send keystrokes.
+
+    Always True on other systems. With ``prompt``, macOS shows its dialog that
+    leads the user to System Settings > Privacy & Security > Accessibility.
+    """
+    if sys.platform != "darwin":
+        return True
+    try:
+        import HIServices
+
+        if prompt:
+            options = {HIServices.kAXTrustedCheckOptionPrompt: True}
+            return bool(HIServices.AXIsProcessTrustedWithOptions(options))
+        return bool(HIServices.AXIsProcessTrusted())
+    except Exception:
+        log.debug("Could not check Accessibility permission", exc_info=True)
+        return True
 
 
 class HotkeyListener:
@@ -243,8 +337,10 @@ class HotkeyListener:
         self._paused = False
 
     def start(self) -> None:
+        """Start listening. Call on the main thread."""
         from pynput import keyboard
 
+        _prepare_macos_listener()
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._listener.daemon = True
         self._listener.start()
@@ -333,8 +429,10 @@ class HotkeyCapture:
         self._listener = None
 
     def start(self) -> None:
+        """Start listening. Call on the main thread."""
         from pynput import keyboard
 
+        _prepare_macos_listener()
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._listener.daemon = True
         self._listener.start()
