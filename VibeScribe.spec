@@ -8,7 +8,12 @@ import re
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+    copy_metadata,
+)
 
 MACOS = sys.platform == "darwin"
 VERSION = re.search(
@@ -17,6 +22,9 @@ VERSION = re.search(
 
 datas = [("vibescribe/assets", "vibescribe/assets")]
 datas += collect_data_files("faster_whisper")  # Silero VAD model
+# huggingface_hub only uses hf_xet (faster model downloads) if its package
+# metadata is present, and imports it lazily, so PyInstaller misses both.
+datas += copy_metadata("hf_xet")
 
 binaries = collect_dynamic_libs("ctranslate2")
 
@@ -24,6 +32,7 @@ hiddenimports = (
     collect_submodules("pynput")
     + collect_submodules("pystray")
     + collect_submodules("keyring.backends")
+    + ["hf_xet"]
 )
 
 a = Analysis(

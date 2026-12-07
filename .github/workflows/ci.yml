@@ -1,7 +1,10 @@
 name: CI
 
+# Pull requests (including ones from forks) and main after merging. Each commit
+# gets one run. Start it by hand from the Actions tab for a branch with no PR.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

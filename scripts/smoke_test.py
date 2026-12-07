@@ -49,6 +49,9 @@ def main() -> int:
         problems.append(f"exit code {code}")
     if "VibeScribe exited" not in log:
         problems.append("the log doesn't show a clean exit")
+    starts = log.count("Starting VibeScribe")
+    if starts > 1:
+        problems.append(f"the app started {starts} times (a child process relaunched it)")
     problems += [f"logged an error: {line}" for line in log.splitlines() if " ERROR " in line]
     for problem in problems:
         print(f"FAIL: {problem}")

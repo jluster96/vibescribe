@@ -134,7 +134,7 @@ uv run ruff format .         # format
 uv run pyinstaller VibeScribe.spec   # build the app for this OS, in dist/
 ```
 
-CI runs lint and tests on Windows, macOS and Linux, checks the plain-pip install on Windows and macOS, and builds the Windows and macOS apps on every push, checking that each one starts (`scripts/smoke_test.py`). Pushing a tag like `v0.3.0` publishes a release with both zipped builds.
+CI runs lint and tests on Windows, macOS and Linux, checks the plain-pip install on Windows and macOS, and builds the Windows and macOS apps on every pull request and every push to `main`, checking that each one starts (`scripts/smoke_test.py`). Pushing a tag like `v0.3.0` publishes a release with both zipped builds.
 
 After changing dependencies in `pyproject.toml`, refresh the lockfile and `requirements.txt`:
 
