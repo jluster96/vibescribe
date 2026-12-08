@@ -94,12 +94,21 @@ def recording_heights(history: list[float], bars: int) -> list[float]:
     return heights
 
 
-def processing_heights(t: float, bars: int) -> list[float]:
-    """A gentle ripple moving outward from the center, shown while transcribing."""
-    center = bars // 2
-    heights = []
+SWEEP_SECONDS = 1.4  # one pass of the transcribing highlight, left to right
+
+
+def processing_frame(t: float, bars: int) -> tuple[list[float], list[float]]:
+    """Heights 0..1 and brightness 0..1 per bar while transcribing.
+
+    Low, steady bars with a highlight sweeping across them from left to right.
+    The highlight starts and ends off the edges, so each pass enters smoothly.
+    """
+    reach = max(2.0, bars / 6)  # how many bars the highlight spans on each side
+    span = bars + 2 * reach
+    center = (t / SWEEP_SECONDS % 1.0) * span - reach
+    heights, brightness = [], []
     for i in range(bars):
-        d = abs(i - center)
-        wave = 0.5 + 0.5 * math.sin(t * 7.0 - d * 0.7)
-        heights.append((0.12 + 0.3 * wave) * _taper(d, center))
-    return heights
+        glow = max(0.0, 1.0 - abs(i - center) / reach)
+        brightness.append(0.3 + 0.7 * glow)
+        heights.append(0.2 + 0.12 * abs(math.sin(i * 0.9)) + 0.15 * glow)
+    return heights, brightness

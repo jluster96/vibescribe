@@ -18,7 +18,7 @@ import time
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 
 import numpy as np
 from PIL import ImageTk
@@ -41,6 +41,7 @@ from vibescribe.ui.history_view import HistoryView
 from vibescribe.ui.icons import gradient_text, mic_icon
 from vibescribe.ui.overlay import WaveOverlay
 from vibescribe.ui.waveform import Waveform
+from vibescribe.ui.widgets import IconButton, MicButton, Pill, PillButton, RoundedPanel, Toast
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,8 @@ FRAME_MS = 40  # waveform animation, about 25 frames a second
 CLIPBOARD_RESTORE_MS = 500
 # Warn if the mic has been silent this long into a recording.
 SILENT_MIC_SECONDS = 2.5
+# How long the overlay shows "Inserted" after a paste.
+INSERTED_SECONDS = 1.0
 
 
 class MainWindow:
@@ -58,6 +61,7 @@ class MainWindow:
         self.settings = settings
         self.scale = scale
         self.font_family = theme.apply_theme(root)
+        self.fonts = theme.make_fonts(self.font_family, self._px)
 
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._recorder = audio.Recorder()
@@ -68,7 +72,10 @@ class MainWindow:
         self._settings_dialog = None
         self._tray = None
         self._closing = False
-        self._pending = 0  # transcriptions in flight
+        self._next_job = 0
+        self._jobs: set[int] = set()  # transcriptions in flight
+        self._cancelled: set[int] = set()  # in flight, but the result will be ignored
+        self._inserted_until = 0.0  # monotonic time the overlay stops showing "Inserted"
         self._frame_job: str | None = None
         self._heard_sound = False
         self._warned_silent = False
@@ -79,6 +86,7 @@ class MainWindow:
         # macOS: hotkey and auto-paste need Accessibility permission. Asking
         # shows the system dialog the first time.
         self._needs_accessibility = not accessibility_trusted(prompt=True)
+        self._hotkey_ok = True
 
         root.title("VibeScribe")
         root.geometry(f"{self._px(760)}x{self._px(560)}")
@@ -93,6 +101,8 @@ class MainWindow:
             root,
             self._px(168),
             self._px(40),
+            self._px(theme.RADIUS),
+            self._px(13),
             overlay_position,
             on_open=self.show_window,
             on_exit=self.quit,
@@ -102,7 +112,9 @@ class MainWindow:
         root.bind("<Map>", self._on_map)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
-        self.transcriber = Transcriber(on_status=lambda t: self.post(lambda: self._set_status(t)))
+        self.transcriber = Transcriber(
+            on_status=lambda t: self.post(lambda: self._on_engine_status(t))
+        )
         if settings.engine == "local":
             self.transcriber.load_model(settings.model)
         else:
@@ -119,11 +131,13 @@ class MainWindow:
         except Exception:
             log.exception("Could not start the global hotkey listener")
             self._set_status("Global hotkey unavailable; use the Record button")
+            self._hotkey_ok = False
 
         if sys.platform == "darwin":
             self._setup_macos_app_menu()
         else:
             self._start_tray()
+        self._refresh_state()
         root.after(POLL_MS, self._drain_ui_queue)
 
     # --- threading -------------------------------------------------------
@@ -160,102 +174,222 @@ class MainWindow:
             log.debug("Could not set window icon", exc_info=True)
 
     def _build(self) -> None:
-        f = self.font_family
-        main = ttk.Frame(self.root, padding=self._px(28))
+        px, fonts = self._px, self.fonts
+        radius = px(theme.RADIUS)
+        main = tk.Frame(self.root, bg=theme.BG, padx=px(20), pady=px(12))
         main.pack(fill="both", expand=True)
 
-        header = ttk.Frame(main)
-        header.pack(fill="x", pady=(0, self._px(20)))
-        self._title_img = ImageTk.PhotoImage(
-            gradient_text("VibeScribe", self._px(30), (74, 158, 255), (255, 105, 180))
-        )
-        ttk.Label(header, image=self._title_img).pack()
-        ttk.Label(header, text="Voice to text, right where you type", style="Muted.TLabel").pack(
-            pady=(self._px(2), 0)
-        )
+        # Title row: the wordmark on the left, Settings on the right.
+        title = tk.Frame(main, bg=theme.BG)
+        title.pack(fill="x")
+        self._title_img = ImageTk.PhotoImage(gradient_text("VibeScribe", px(20)))
+        tk.Label(title, image=self._title_img, bg=theme.BG).pack(side="left")
+        IconButton(
+            title,
+            "gear",
+            px(40),
+            self.open_settings,
+            bg=theme.BG,
+            variant="ghost",
+            icon_size=px(20),
+            tooltip="Settings",
+            tooltip_font=fonts.small,
+            radius=radius,
+        ).pack(side="right")
 
-        self.status_var = tk.StringVar(value="Starting…")
-        ttk.Label(main, textvariable=self.status_var, style="Status.TLabel", anchor="center").pack(
-            fill="x", pady=(0, self._px(4))
-        )
-        self.wave = Waveform(
+        # One panel with the controls, status, waveform and timer.
+        panel = RoundedPanel(
             main,
-            self._px(380),
-            self._px(52),
+            bg=theme.BG,
+            fill=theme.PANEL,
+            outline=theme.PANEL_BORDER,
+            radius=radius,
+            padx=px(12),
+            pady=px(8),
+        )
+        panel.pack(fill="x", pady=(px(8), px(14)))
+        box = panel.inner
+        box.columnconfigure(1, weight=1)
+
+        self.mic_button = MicButton(box, px(64), self.toggle_recording, bg=theme.PANEL)
+        self.mic_button.grid(row=0, column=0, padx=(0, px(8)))
+
+        middle = tk.Frame(box, bg=theme.PANEL)
+        middle.grid(row=0, column=1, sticky="ew")
+        middle.columnconfigure(1, weight=1)
+        self._dot = tk.Label(middle, text="\u25cf", font=fonts.tiny, bg=theme.PANEL, fg=theme.STOP)
+        self.status_var = tk.StringVar(value="Starting\u2026")
+        self._status = tk.Label(
+            middle,
+            textvariable=self.status_var,
+            font=fonts.status,
+            bg=theme.PANEL,
+            fg="#d6d6d6",
+            anchor="w",
+            justify="left",
+        )
+        self._status.grid(row=0, column=1, sticky="w")
+        self._status_right = tk.Frame(middle, bg=theme.PANEL)
+        self._status_right.grid(row=0, column=2, sticky="e", padx=(px(8), 0))
+        self._hint = self._build_hint(self._status_right)
+        self._cancel_button = PillButton(
+            self._status_right,
+            "Cancel",
+            self.cancel_transcription,
+            fonts.small,
+            bg=theme.PANEL,
+            padx=px(12),
+            pady=px(3),
+            radius=radius,
+        )
+        middle.bind("<Configure>", self._wrap_status, add="+")
+
+        self.wave = Waveform(
+            middle,
+            px(160),
+            px(38),
             bars=41,
-            timer_font=(f, 10),
-            timer_width=self._px(44),
+            bg=theme.PANEL,
+            timer_font=fonts.label,
+            timer_width=px(44),  # fixed, so the bars don't shift when the time changes
+            stretch=True,
         )
-        self.wave.pack(pady=(0, self._px(10)))
+        self.wave.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(px(6), 0))
 
-        buttons = ttk.Frame(main)
-        buttons.pack(pady=(0, self._px(16)))
-        self.record_button = ttk.Button(
-            buttons, text="Record", style="Accent.TButton", width=16, command=self.toggle_recording
+        controls = tk.Frame(box, bg=theme.PANEL)
+        controls.grid(row=0, column=2, padx=(px(14), px(6)))
+        button = {"bg": theme.PANEL, "tooltip_font": fonts.small, "radius": radius}
+        self.play_button = IconButton(
+            controls,
+            "play",
+            px(44),
+            self.toggle_playback,
+            tooltip="Play last recording",
+            icon_size=px(18),
+            **button,
         )
-        self.record_button.pack(side="left")
-        self.play_button = ttk.Button(
-            buttons, text="Play", width=12, state="disabled", command=self.toggle_playback
+        self.play_button.pack(side="left")
+        self.transcribe_button = IconButton(
+            controls,
+            "refresh",
+            px(44),
+            self.transcribe_last,
+            tooltip="Transcribe again",
+            icon_size=px(18),
+            **button,
         )
-        self.play_button.pack(side="left", padx=self._px(8))
-        self.transcribe_button = ttk.Button(
-            buttons, text="Transcribe", width=12, state="disabled", command=self.transcribe_last
-        )
-        self.transcribe_button.pack(side="left")
-        ttk.Button(
-            buttons, text="⚙", style="Icon.TButton", width=3, command=self.open_settings
-        ).pack(side="left", padx=(self._px(8), 0))
+        self.transcribe_button.pack(side="left", padx=(px(8), 0))
 
-        self.hint_var = tk.StringVar()
-        ttk.Label(main, textvariable=self.hint_var, style="Muted.TLabel", anchor="center").pack(
-            fill="x", pady=(0, self._px(12))
+        self._access_note = tk.Label(
+            main,
+            text=(
+                "To use the hotkey, allow VibeScribe in System Settings > Privacy & Security"
+                " > Accessibility, then restart it."
+            ),
+            font=fonts.small,
+            bg=theme.BG,
+            fg=theme.TEXT_MUTED,
+            justify="left",
+            anchor="w",
         )
-        self._update_hint()
+        if self._needs_accessibility:
+            self._access_note.pack(fill="x", pady=(0, px(12)), after=panel)
+            self._access_note.bind(
+                "<Configure>", lambda e: self._access_note.configure(wraplength=e.width)
+            )
 
-        output = ttk.Frame(main)
-        output.pack(fill="both", expand=True)
-        output.columnconfigure(0, weight=1)
-        output.rowconfigure(1, weight=1)
-        ttk.Label(output, text="Transcriptions").grid(row=0, column=0, sticky="w")
-        ttk.Button(output, text="Clear", command=self._clear_history).grid(
-            row=0, column=1, sticky="e", pady=(0, self._px(6))
-        )
         self.history_view = HistoryView(
-            output,
-            f,
-            self._px,
+            main,
+            fonts,
+            px,
             on_copy=self._copy_entry,
             on_delete=self._delete_entry,
+            on_clear=self._clear_history,
         )
-        self.history_view.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        self.history_view.pack(fill="both", expand=True)
         self.history_view.set_entries(self.history.entries)
 
+        self.toast = Toast(self.root, fonts.label, fonts.label_bold, px)
+        self.root.bind("<Control-z>", lambda _e: self._undo())
+        if sys.platform == "darwin":
+            self.root.bind("<Command-z>", lambda _e: self._undo())
+
+    def _build_hint(self, parent: tk.Misc) -> tk.Frame:
+        """ "Hold [Right Ctrl] to dictate", with the key drawn as a keycap."""
+        px, fonts = self._px, self.fonts
+        hint = tk.Frame(parent, bg=theme.PANEL)
+        label = {"font": fonts.small, "bg": theme.PANEL, "fg": theme.TEXT_MUTED}
+        tk.Label(hint, text="Hold", **label).pack(side="left")
+        self._keycap = Pill(
+            hint,
+            display_hotkey(self.settings.hotkey),
+            fonts.tiny,
+            bg=theme.PANEL,
+            fill="#303030",
+            fg="#e0e0e0",
+            outline="#474747",
+            padx=px(7),
+            pady=px(1),
+            radius=px(5),
+            bottom_edge=px(1),
+        )
+        self._keycap.pack(side="left", padx=px(6))
+        tk.Label(hint, text="to dictate", **label).pack(side="left")
+        return hint
+
     def _update_hint(self) -> None:
-        if self._needs_accessibility:
-            self.hint_var.set(
-                "To use the hotkey, allow VibeScribe in System Settings > Privacy & Security"
-                " > Accessibility, then restart it"
-            )
-            return
-        self.hint_var.set(f"Hold {display_hotkey(self.settings.hotkey)} anywhere to dictate")
+        self._keycap.set_text(display_hotkey(self.settings.hotkey))
+
+    def _wrap_status(self, _event: tk.Event | None = None) -> None:
+        """Long messages wrap instead of running under the hint."""
+        room = self._status.master.winfo_width() - self._status_right.winfo_reqwidth()
+        room -= self._dot.winfo_reqwidth() + self._px(16)
+        self._status.configure(wraplength=max(self._px(120), room))
 
     def _set_status(self, text: str) -> None:
         self.status_var.set(text)
 
-    def _refresh_state(self) -> None:
-        """Visual state shared by the overlay and tray: idle/recording/processing."""
+    def _state(self) -> str:
+        """idle, recording or processing: shared by the window, the overlay and the tray."""
         if self._recorder.is_recording:
-            state = "recording"
-        elif self._pending > 0:
-            state = "processing"
+            return "recording"
+        if self._jobs:
+            return "processing"
+        return "idle"
+
+    def _refresh_state(self) -> None:
+        state = self._state()
+        self.mic_button.set_state(state)
+        idle = state == "idle"
+        has_audio = self._last_audio is not None
+        self.play_button.set_enabled(idle and has_audio)
+        self.transcribe_button.set_enabled(idle and has_audio)
+
+        if state == "recording":
+            self._dot.grid(row=0, column=0, padx=(0, self._px(6)))
         else:
-            state = "idle"
+            self._dot.grid_remove()
+        self._status.configure(
+            fg={"recording": theme.TEXT_STRONG, "processing": "#f5b649"}.get(state, "#d6d6d6")
+        )
+        for child in self._status_right.pack_slaves():
+            child.pack_forget()
+        if state == "processing":
+            self._cancel_button.pack()
+        elif idle and self._hotkey_ok and not self._needs_accessibility:
+            self._hint.pack()
+        self._wrap_status()
+
         self._start_animation()
         if self._tray is not None:
             try:
                 self._tray.icon = mic_icon(64, theme.STATE_COLORS[state])
             except Exception:
                 log.debug("Could not update tray icon", exc_info=True)
+
+    def _undo(self) -> None:
+        if self.toast.can_undo:
+            self.toast.undo()
 
     # --- waveform --------------------------------------------------------
 
@@ -264,22 +398,26 @@ class MainWindow:
             self._frame_job = self.root.after(0, self._animate)
 
     def _animate(self) -> None:
-        """One frame for both waveforms. Stops itself once the app is idle."""
+        """One frame for the waveforms and the Record button. Stops itself once idle."""
         self._frame_job = None
-        waves = (self.wave, self.overlay.wave)
+        t = time.monotonic()
+        self.mic_button.tick(t)
         if self._recorder.is_recording:
             level = self._recorder.take_level()
             elapsed = self._recorder.elapsed
-            for wave in waves:
-                wave.show_recording(level, elapsed)
+            self.wave.show_recording(level, elapsed)
+            self.overlay.show_recording(level, elapsed)
+            self._dot.configure(fg=theme.STOP if t % 1.2 < 0.75 else "#5a3a3b")
             self._check_silent_mic(level, elapsed)
-        elif self._pending > 0:
-            t = time.monotonic()
-            for wave in waves:
-                wave.show_processing(t)
+        elif self._jobs:
+            self.wave.show_processing(t)
+            self.overlay.show_processing(t)
+        elif t < self._inserted_until:
+            self.wave.show_idle()
+            self.overlay.show_inserted()
         else:
-            for wave in waves:
-                wave.show_idle()
+            self.wave.show_idle()
+            self.overlay.show_idle()
             return
         self._frame_job = self.root.after(FRAME_MS, self._animate)
 
@@ -289,7 +427,7 @@ class MainWindow:
             self._heard_sound = True
             if self._warned_silent:
                 self._warned_silent = False
-                self._set_status("Recording…")
+                self._set_status("Recording")
         elif not self._heard_sound and not self._warned_silent and elapsed > SILENT_MIC_SECONDS:
             self._warned_silent = True
             self._set_status("Can't hear anything. Check the microphone in Settings.")
@@ -300,11 +438,16 @@ class MainWindow:
         self._cancel_clipboard_restore()
         self.root.clipboard_clear()
         self.root.clipboard_append(entry.text)
-        self._set_status("Copied to clipboard")
+        self.toast.show("Copied to clipboard")
 
     def _delete_entry(self, entry: Entry) -> None:
         self.history.delete(entry.id)
         self.history_view.remove(entry.id)
+        self.toast.show("Transcription deleted", undo=lambda: self._restore_entry(entry))
+
+    def _restore_entry(self, entry: Entry) -> None:
+        self.history.restore(entry)
+        self.history_view.restore(entry)
 
     def _clear_history(self) -> None:
         count = len(self.history.entries)
@@ -318,6 +461,7 @@ class MainWindow:
             parent=self.root,
         ):
             return
+        self.toast.hide()  # an Undo from before would bring one back
         self.history.clear()
         self.history_view.clear()
 
@@ -325,7 +469,8 @@ class MainWindow:
 
     def toggle_recording(self) -> None:
         if self._recorder.is_recording:
-            self.stop_recording(transcribe=False)
+            # This window has focus, so the text is copied rather than pasted.
+            self.stop_recording(transcribe=True, paste=False)
         else:
             self.start_recording("button")
 
@@ -346,37 +491,36 @@ class MainWindow:
         self._recording_source = source
         self._heard_sound = False
         self._warned_silent = False
-        self.record_button.configure(text="Stop", style="Recording.TButton")
-        self._set_status("Recording…")
+        self._inserted_until = 0.0
+        self._set_status("Recording")
         self._refresh_state()
 
-    def stop_recording(self, transcribe: bool) -> None:
+    def stop_recording(self, transcribe: bool, paste: bool = True) -> None:
         if not self._recorder.is_recording:
             return
         try:
             clip = self._recorder.stop()
         finally:
             self._recording_source = None
-            self.record_button.configure(text="Record", style="Accent.TButton")
-            self._refresh_state()
         if audio.is_too_short(clip):
-            self._set_status("Too short. Hold the key while you speak.")
+            self._set_status("Ready")
+            self._refresh_state()
+            self.toast.show("Too short. Hold the key while you speak.")
             return
         self._last_audio = clip
-        self.play_button.configure(state="normal")
-        self.transcribe_button.configure(state="normal")
         if transcribe:
-            self.transcribe_last()
+            self.transcribe_last(paste=paste)
         else:
-            self._set_status(f"Recorded {audio.duration_seconds(clip):.1f}s")
+            self._set_status("Ready")
+            self._refresh_state()
 
     def cancel_recording(self) -> None:
         if self._recorder.is_recording:
             self._recorder.stop()
             self._recording_source = None
-            self.record_button.configure(text="Record", style="Accent.TButton")
+            self._set_status("Ready")
             self._refresh_state()
-            self._set_status("Cancelled")
+            self.toast.show("Recording cancelled")
 
     def _on_hotkey_cancelled(self) -> None:
         if self._recording_source == "hotkey":
@@ -394,18 +538,25 @@ class MainWindow:
         if self._last_audio is None:
             return
         self._player.play(self._last_audio)
-        self.play_button.configure(text="Stop")
+        self.play_button.set_icon("stop", tooltip="Stop playback")
         self.root.after(100, self._watch_playback)
 
     def _watch_playback(self) -> None:
         if self._player.is_playing:
             self.root.after(100, self._watch_playback)
         else:
-            self.play_button.configure(text="Play")
+            self.play_button.set_icon("play", tooltip="Play last recording")
 
     # --- transcription ---------------------------------------------------
 
-    def transcribe_last(self) -> None:
+    def _on_engine_status(self, text: str) -> None:
+        if text.startswith("Transcribing"):
+            return  # shown from our own state, which knows about Cancel
+        if self._state() == "idle":
+            self._set_status(text)
+
+    def transcribe_last(self, paste: bool = False) -> None:
+        """Transcribe the last recording. ``paste`` types it into the active app."""
         if self._last_audio is None:
             return
         s = self.settings
@@ -423,38 +574,59 @@ class MainWindow:
             "model": model,
             "duration": audio.duration_seconds(self._last_audio),
         }
-        self._pending += 1
+        job = self._next_job
+        self._next_job += 1
+        self._jobs.add(job)
+        self._set_status("Transcribing\u2026")
         self._refresh_state()
-        self.transcribe_button.configure(state="disabled")
         self.transcriber.transcribe(
-            request, lambda text, err: self.post(lambda: self._on_transcribed(text, err, meta))
+            request,
+            lambda text, err: self.post(lambda: self._on_transcribed(job, text, err, meta, paste)),
         )
 
-    def _on_transcribed(self, text: str | None, error: str | None, meta: dict) -> None:
-        self._pending -= 1
+    def cancel_transcription(self) -> None:
+        """Stop waiting for the transcriptions in flight; their text is thrown away."""
+        if not self._jobs:
+            return
+        self._cancelled |= self._jobs
+        self._jobs.clear()
+        self._set_status("Ready")
         self._refresh_state()
-        self.transcribe_button.configure(state="normal")
+        self.toast.show("Transcription cancelled")
+
+    def _on_transcribed(
+        self, job: int, text: str | None, error: str | None, meta: dict, paste: bool
+    ) -> None:
+        if job in self._cancelled:
+            self._cancelled.discard(job)
+            return
+        self._jobs.discard(job)
+        if not self._recorder.is_recording:
+            self._set_status("Ready")
+        self._refresh_state()
         if error:
-            self._set_status("Transcription failed")
+            self.toast.show("Transcription failed")
             messagebox.showerror("VibeScribe", error, parent=self.root)
             return
         if not text:
-            self._set_status("No speech detected")
+            self.toast.show("No speech detected")
             return
         entry = Entry(text=text, **meta)
         self.history.add(entry)
         self.history_view.add(entry)
 
         s = self.settings
-        previous = self._clipboard_before_paste() if s.auto_paste and s.restore_clipboard else None
+        paste = paste and s.auto_paste
+        previous = self._clipboard_before_paste() if paste and s.restore_clipboard else None
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.root.update()  # hand the clipboard to the OS before pasting
-        if s.auto_paste:
+        if paste:
             self.root.after(50, lambda: self._paste(text, previous))
-            self._set_status("Pasted")
+        elif s.auto_paste:
+            self.toast.show("Copied to clipboard")
         else:
-            self._set_status("Copied to clipboard (auto-paste is off in Settings)")
+            self.toast.show("Copied to clipboard. Auto-paste is off in Settings.")
 
     def _paste(self, text: str, restore: str | None = None) -> None:
         try:
@@ -465,8 +637,11 @@ class MainWindow:
                 keyboard.tap("v")
         except Exception:
             log.exception("Auto-paste failed")
-            self._set_status("Copied to clipboard (auto-paste failed)")
+            self.toast.show("Auto-paste failed. The text is on the clipboard.")
             return  # leave the text on the clipboard so it can be pasted by hand
+        self.toast.show("Inserted at cursor")
+        self._inserted_until = time.monotonic() + INSERTED_SECONDS
+        self._start_animation()
         if restore is not None:
             self._clipboard_to_restore = restore
             self._pasted_text = text
@@ -543,7 +718,7 @@ class MainWindow:
         if local_now and (new.model != old.model or old.engine != "local"):
             self.transcriber.load_model(new.model)
         elif not local_now and old.engine == "local":
-            self._set_status("Ready (cloud)")
+            self._set_status("Ready")
         if new.save_history != old.save_history:
             self.history.set_persist(new.save_history)
 
