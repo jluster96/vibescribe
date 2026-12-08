@@ -52,7 +52,7 @@ def test_transcribe_sends_openai_style_request(server):
         "whisper-1",
         "sk-test",
         language="en",
-        prompt="HundredX",
+        prompt="PostgreSQL",
     )
     assert text == "hello world"
     assert received["path"] == "/v1/audio/transcriptions"
@@ -64,7 +64,7 @@ def test_transcribe_sends_openai_style_request(server):
         b"whisper-1",
         b'name="language"',
         b'name="prompt"',
-        b"HundredX",
+        b"PostgreSQL",
         b'filename="audio.wav"',
         b"RIFF",
     ):

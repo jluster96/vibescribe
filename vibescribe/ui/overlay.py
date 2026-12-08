@@ -1,73 +1,201 @@
-"""Floating microphone shown while the main window is minimized."""
+"""Floating waveform shown while the main window is minimized."""
 
 from __future__ import annotations
 
+import logging
 import sys
 import tkinter as tk
 from collections.abc import Callable
 
-from PIL import ImageTk
-
 from vibescribe.ui import theme
-from vibescribe.ui.icons import mic_icon
+from vibescribe.ui.waveform import Waveform
+
+log = logging.getLogger(__name__)
+
+# A press that moves less than this is a click, not a drag.
+DRAG_THRESHOLD = 4
+# Fallback on Windows: this exact color is see-through, so the corners vanish.
+TRANSPARENT_KEY = "#010203"
+OPACITY = 0.94
 
 
-class MicOverlay:
-    """Always-on-top mic badge that changes color with the app state.
+def _on_a_monitor(root: tk.Misc, x: int, y: int) -> bool:
+    """Whether a point is on some connected display."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
 
-    Blue when idle, pink while recording, amber while transcribing. Click to
-    restore the main window; right-click for a menu.
+            monitor_from_point = ctypes.windll.user32.MonitorFromPoint
+            monitor_from_point.argtypes = [wintypes.POINT, wintypes.DWORD]
+            monitor_from_point.restype = wintypes.HMONITOR
+            return bool(monitor_from_point(wintypes.POINT(x, y), 0))  # MONITOR_DEFAULTTONULL
+        except Exception:
+            log.debug("MonitorFromPoint failed", exc_info=True)
+    return 0 <= x < root.winfo_screenwidth() and 0 <= y < root.winfo_screenheight()
+
+
+class WaveOverlay:
+    """Always-on-top pill with the live waveform.
+
+    Dots when idle, moving bars while recording, an amber ripple while
+    transcribing. Drag it anywhere; click to restore the main window;
+    right-click for a menu.
     """
 
     def __init__(
         self,
         root: tk.Tk,
-        size: int,
+        width: int,
+        height: int,
+        position: tuple[int, int] | None,
         on_open: Callable[[], None],
         on_exit: Callable[[], None],
+        on_moved: Callable[[tuple[int, int] | None], None],
     ) -> None:
-        self._size = size
-        self._state = "idle"
-        self._images: dict[str, ImageTk.PhotoImage] = {}
+        self._root = root
+        self._width = width
+        self._height = height
+        self._position = position
+        self._on_open = on_open
+        self._on_moved = on_moved
+        self._press: tuple[int, int, int, int] | None = None
+        self._dragging = False
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
-        try:
-            self.window.attributes("-alpha", 0.92)
-        except tk.TclError:
-            pass
+        background = self._transparent_background()
+        self.window.configure(bg=background)
 
-        self._label = tk.Label(self.window, bg=theme.BG, bd=0, cursor="hand2")
-        self._label.pack()
-        self._label.bind("<Button-1>", lambda _e: on_open())
+        self.wave = Waveform(
+            self.window,
+            width,
+            height,
+            bars=max(9, round(width / height * 4)),
+            bg=background,
+            pad_x=height // 2,
+            idle_color=theme.ACCENT,
+            pill=(theme.BG, theme.BORDER),
+            cursor="hand2",
+        )
+        self.wave.pack()
+        self._layered = None
+        if sys.platform == "win32":
+            self._use_layered_window()
+
+        self.wave.bind("<ButtonPress-1>", self._on_press)
+        self.wave.bind("<B1-Motion>", self._on_drag)
+        self.wave.bind("<ButtonRelease-1>", self._on_release)
 
         menu = tk.Menu(self.window, tearoff=0)
         menu.add_command(label="Open VibeScribe", command=on_open)
+        menu.add_command(label="Reset position", command=self.reset_position)
         menu.add_separator()
         menu.add_command(label="Exit", command=on_exit)
         # Tk on macOS reports the right button as Button-2.
         right_click = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
-        self._label.bind(right_click, lambda e: menu.tk_popup(e.x_root, e.y_root))
+        self.wave.bind(right_click, lambda e: menu.tk_popup(e.x_root, e.y_root))
 
-        self.set_state("idle")
-        x = (root.winfo_screenwidth() - size) // 2
-        y = root.winfo_screenheight() - size - int(size * 1.2)
-        self.window.geometry(f"{size}x{size}+{x}+{y}")
+    # --- transparency --------------------------------------------------------
 
-    def _image(self, state: str) -> ImageTk.PhotoImage:
-        if state not in self._images:
-            self._images[state] = ImageTk.PhotoImage(
-                mic_icon(self._size, theme.STATE_COLORS[state], background=theme.BG)
-            )
-        return self._images[state]
+    def _transparent_background(self) -> str:
+        """Background color that shows through around the pill, where supported."""
+        if sys.platform == "darwin":
+            try:
+                self.window.attributes("-transparent", True)
+                self.window.attributes("-alpha", OPACITY)
+                return "systemTransparent"
+            except tk.TclError:
+                log.debug("Transparent window unavailable", exc_info=True)
+        return theme.BG
 
-    def set_state(self, state: str) -> None:
-        self._state = state
-        self._label.configure(image=self._image(state))
+    def _use_layered_window(self) -> None:
+        """Windows: show frames with per-pixel alpha so the pill's edges are smooth."""
+        try:
+            from vibescribe.ui.layered import LayeredWindow
+
+            self.window.update_idletasks()
+            hwnd = int(self.window.wm_frame(), 16)
+            self._layered = LayeredWindow(hwnd, opacity=OPACITY)
+        except Exception:
+            log.warning("Smooth floating window unavailable", exc_info=True)
+            self._use_color_key()
+            return
+        self.wave.on_render = self._show_layered_frame
+
+    def _show_layered_frame(self, image) -> None:  # noqa: ANN001
+        if self._layered is not None and not self._layered.show(image):
+            log.warning("UpdateLayeredWindow failed; using a transparent color instead")
+            self._layered = None
+            self.wave.on_render = None
+            self._use_color_key()
+            self.wave.redraw()
+
+    def _use_color_key(self) -> None:
+        """Windows fallback: corners see-through, but edges not anti-aliased."""
+        try:
+            self.window.attributes("-transparentcolor", TRANSPARENT_KEY)
+            self.window.attributes("-alpha", OPACITY)
+            self.window.configure(bg=TRANSPARENT_KEY)
+            self.wave.configure(bg=TRANSPARENT_KEY)
+        except tk.TclError:
+            pass
+
+    # --- position ----------------------------------------------------------
+
+    def _default_position(self) -> tuple[int, int]:
+        x = (self._root.winfo_screenwidth() - self._width) // 2
+        # High enough to clear the taskbar / Dock.
+        y = self._root.winfo_screenheight() - self._height - int(self._height * 1.6)
+        return x, y
+
+    def _place(self) -> None:
+        x, y = self._position or self._default_position()
+        if self._position is not None and not _on_a_monitor(
+            self._root, x + self._width // 2, y + self._height // 2
+        ):
+            # Saved on a display that's no longer connected.
+            x, y = self._default_position()
+        self.window.geometry(f"{self._width}x{self._height}+{x}+{y}")
+
+    def reset_position(self) -> None:
+        self._position = None
+        self._place()
+        self._on_moved(None)
+
+    # --- dragging ----------------------------------------------------------
+
+    def _on_press(self, event: tk.Event) -> None:
+        self._press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
+        self._dragging = False
+
+    def _on_drag(self, event: tk.Event) -> None:
+        if self._press is None:
+            return
+        px, py, wx, wy = self._press
+        dx, dy = event.x_root - px, event.y_root - py
+        if not self._dragging and max(abs(dx), abs(dy)) < DRAG_THRESHOLD:
+            return
+        self._dragging = True
+        self.window.geometry(f"+{wx + dx}+{wy + dy}")
+
+    def _on_release(self, _event: tk.Event) -> None:
+        if self._press is None:
+            return
+        self._press = None
+        if self._dragging:
+            self._dragging = False
+            self._position = (self.window.winfo_x(), self.window.winfo_y())
+            self._on_moved(self._position)
+        else:
+            self._on_open()
+
+    # --- visibility --------------------------------------------------------
 
     def show(self) -> None:
+        self._place()
         self.window.deiconify()
         self.window.lift()
 

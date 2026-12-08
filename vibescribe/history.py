@@ -1,0 +1,153 @@
+"""Transcription history, kept between sessions in history.jsonl.
+
+One JSON object per line. New entries are appended; deleting an entry or
+trimming to the cap rewrites the file atomically.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from vibescribe.paths import app_data_dir
+
+log = logging.getLogger(__name__)
+
+HISTORY_FILENAME = "history.jsonl"
+MAX_ENTRIES = 500
+
+
+@dataclass(frozen=True)
+class Entry:
+    text: str
+    timestamp: float = field(default_factory=time.time)  # seconds since the epoch
+    engine: str = "local"
+    model: str = ""
+    duration: float = 0.0  # seconds of audio
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Entry:
+        text = data.get("text")
+        if not isinstance(text, str) or not text:
+            raise ValueError("entry has no text")
+        return cls(
+            text=text,
+            timestamp=float(data.get("timestamp", 0.0)),
+            engine=str(data.get("engine", "local")),
+            model=str(data.get("model", "")),
+            duration=float(data.get("duration", 0.0)),
+            id=str(data.get("id") or uuid.uuid4().hex),
+        )
+
+
+def default_path() -> Path:
+    return app_data_dir() / HISTORY_FILENAME
+
+
+def format_time(timestamp: float, now: float | None = None) -> str:
+    """3:42 PM today, "Dec 7, 3:42 PM" on other days, with the year if it isn't this year."""
+    when = datetime.fromtimestamp(timestamp)
+    today = datetime.fromtimestamp(time.time() if now is None else now)
+    clock = when.strftime("%I:%M %p").lstrip("0")
+    if when.date() == today.date():
+        return clock
+    day = f"{when.strftime('%b')} {when.day}"
+    if when.year != today.year:
+        day += f", {when.year}"
+    return f"{day}, {clock}"
+
+
+class History:
+    """Entries oldest first, mirrored to disk when ``persist`` is on."""
+
+    def __init__(
+        self, path: Path | None = None, persist: bool = True, max_entries: int = MAX_ENTRIES
+    ) -> None:
+        self.path = path or default_path()
+        self.persist = persist
+        self.max_entries = max_entries
+        self.entries: list[Entry] = self._read() if persist else []
+
+    def _read(self) -> list[Entry]:
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            log.exception("Could not read %s", self.path)
+            return []
+        entries = []
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                entries.append(Entry.from_dict(json.loads(line)))
+            except (ValueError, TypeError, AttributeError):
+                log.warning("Skipping unreadable line %d in %s", number, self.path)
+        return entries[-self.max_entries :]
+
+    def add(self, entry: Entry) -> None:
+        self.entries.append(entry)
+        if len(self.entries) > self.max_entries:
+            del self.entries[: len(self.entries) - self.max_entries]
+            self._rewrite()
+            return
+        if not self.persist:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
+        except OSError:
+            log.exception("Could not save history to %s", self.path)
+
+    def delete(self, entry_id: str) -> None:
+        before = len(self.entries)
+        self.entries = [e for e in self.entries if e.id != entry_id]
+        if len(self.entries) != before:
+            self._rewrite()
+
+    def clear(self) -> None:
+        self.entries = []
+        if self.persist:
+            self.delete_file()
+
+    def delete_file(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("Could not delete %s", self.path)
+
+    def set_persist(self, persist: bool) -> None:
+        """Turning saving on writes what this session already has."""
+        if persist == self.persist:
+            return
+        self.persist = persist
+        if persist:
+            on_disk = self._read()
+            known = {e.id for e in self.entries}
+            merged = [e for e in on_disk if e.id not in known] + self.entries
+            merged.sort(key=lambda e: e.timestamp)
+            self.entries = merged[-self.max_entries :]
+            self._rewrite()
+
+    def _rewrite(self) -> None:
+        if not self.persist:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".history-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                for entry in self.entries:
+                    f.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
+            os.replace(tmp, self.path)
+        except OSError:
+            log.exception("Could not save history to %s", self.path)
