@@ -2,6 +2,7 @@ import io
 import wave
 
 import numpy as np
+import pytest
 
 from vibescribe import audio
 from vibescribe.audio import (
@@ -72,24 +73,28 @@ class FakePyAudio:
         },
     ]
     terminated = 0
+    default_index = 14  # the output Windows is playing to
 
     def PyAudio(self):  # noqa: N802
         return self
 
+    def get_default_wasapi_loopback(self):
+        if self.default_index is None:
+            raise LookupError("no default output")
+        return next(i for i in self.loopbacks if i["index"] == self.default_index)
+
     def get_loopback_device_info_generator(self):
         # The real generator can yield a device twice.
         yield from self.loopbacks
-        yield self.loopbacks[-1]
+        yield from self.loopbacks[-1:]
 
     def terminate(self):
         FakePyAudio.terminated += 1
 
 
-def test_loopback_name_and_label():
+def test_loopback_name():
     assert audio.loopback_name("Speakers (Realtek) [Loopback]") == "Speakers (Realtek)"
     assert audio.loopback_name("Plain") == "Plain"
-    assert InputDevice(1, "Speakers").label == "Speakers"
-    assert InputDevice(1, "Speakers", loopback=True).label == "System audio: Speakers"
 
 
 def test_list_loopback_devices(monkeypatch):
@@ -109,32 +114,58 @@ def test_no_loopback_devices_without_pyaudio(monkeypatch):
     assert audio.list_loopback_devices() == []
 
 
-def test_list_input_devices_puts_loopback_after_mics(monkeypatch):
+def test_resolve_microphone(monkeypatch):
     mic = InputDevice(1, "USB Mic")
-    speakers = InputDevice(13, "Speakers", loopback=True)
-    monkeypatch.setattr(audio, "_microphones", lambda: [mic])
-    monkeypatch.setattr(audio, "list_loopback_devices", lambda: [speakers])
-    assert audio.list_input_devices() == [mic, speakers]
-    assert audio.list_input_devices(include_loopback=False) == [mic]
+    monkeypatch.setattr(audio, "list_microphones", lambda: [mic])
+    assert audio.resolve_microphone(None) is None
+    assert audio.resolve_microphone("USB Mic") == mic
+    # A microphone that has gone falls back to the default one.
+    assert audio.resolve_microphone("Gone") is None
 
 
-def test_resolve_device(monkeypatch):
-    mic = InputDevice(1, "USB Mic")
-    speakers = InputDevice(13, "Speakers", loopback=True)
-    asked = []
+def test_default_speakers_follow_the_current_output(monkeypatch):
+    fake = FakePyAudio()
+    monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
+    monkeypatch.setattr(FakePyAudio, "default_index", 14)
+    assert audio.resolve_speaker(None) == InputDevice(14, "Monitor (HD Audio)", loopback=True)
+    # Windows switched output (say, headphones plugged in): the next lookup follows.
+    monkeypatch.setattr(FakePyAudio, "default_index", 13)
+    assert audio.resolve_speaker(None).index == 13
 
-    def fake_list(include_loopback=True):
-        asked.append(include_loopback)
-        return [mic, speakers] if include_loopback else [mic]
 
-    monkeypatch.setattr(audio, "list_input_devices", fake_list)
-    assert audio.resolve_device(None) is None
-    assert audio.resolve_device("USB Mic") == mic
-    assert audio.resolve_device("System audio: Speakers") == speakers
-    # A source that has gone falls back to the default microphone.
-    assert audio.resolve_device("System audio: Gone") is None
-    # Output devices are only listed when a system audio source is saved.
-    assert asked == [False, True, True]
+def test_resolve_saved_speaker(monkeypatch):
+    fake = FakePyAudio()
+    monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
+    before = FakePyAudio.terminated
+    speaker = audio.resolve_speaker("Speakers (Realtek(R) Audio)")
+    assert speaker == InputDevice(13, "Speakers (Realtek(R) Audio)", loopback=True)
+    assert FakePyAudio.terminated == before + 1
+
+
+def test_missing_speaker_falls_back_to_default_speakers(monkeypatch):
+    fake = FakePyAudio()
+    monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
+    monkeypatch.setattr(FakePyAudio, "default_index", 14)
+    # Not to a microphone: the user picked the speaker as the source.
+    speaker = audio.resolve_speaker("Unplugged Headphones")
+    assert speaker.loopback and speaker.index == 14
+
+
+def test_speaker_without_a_default_output(monkeypatch):
+    fake = FakePyAudio()
+    monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
+    monkeypatch.setattr(FakePyAudio, "default_index", None)
+    assert audio.resolve_speaker(None).index == 13  # the first one listed
+    monkeypatch.setattr(FakePyAudio, "loopbacks", [])
+    with pytest.raises(RuntimeError):
+        audio.resolve_speaker(None)
+
+
+def test_speakers_need_pyaudio(monkeypatch):
+    monkeypatch.setattr(audio, "_pyaudio", lambda: None)
+    assert not audio.speakers_supported()
+    with pytest.raises(RuntimeError):
+        audio.resolve_speaker(None)
 
 
 def test_downmix():
@@ -262,8 +293,9 @@ class TwinOutputs(FakePyAudio):
 def test_outputs_with_the_same_name_stay_apart(monkeypatch):
     fake = TwinOutputs()
     monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
-    labels = [d.label for d in audio.list_loopback_devices()]
-    assert labels == ["System audio: Headphones", "System audio: Headphones (2)"]
+    names = [d.name for d in audio.list_loopback_devices()]
+    assert names == ["Headphones", "Headphones (2)"]
+    assert audio.resolve_speaker("Headphones (2)").index == 21
     stream = audio._LoopbackStream("Headphones (2)", lambda block: None)
     assert TwinOutputs.opened["input_device_index"] == 21
     assert stream.rate == 44100

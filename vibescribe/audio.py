@@ -26,9 +26,6 @@ log = logging.getLogger(__name__)
 SAMPLE_RATE = 16_000
 MIN_DURATION_SECONDS = 0.3
 
-# Shown before an output device's name in Settings, and saved with it. In
-# front, so it stays visible when a long name is cut off.
-LOOPBACK_PREFIX = "System audio: "
 # PyAudioWPatch's name for a loopback device is the output's name plus this.
 _PYAUDIO_LOOPBACK_TAG = " [Loopback]"
 # Loopback delivers nothing while nothing plays. A gap longer than this
@@ -42,11 +39,6 @@ class InputDevice:
     name: str
     loopback: bool = False  # records what an output device plays
 
-    @property
-    def label(self) -> str:
-        """Name shown in Settings and saved in ``Settings.device_name``."""
-        return LOOPBACK_PREFIX + self.name if self.loopback else self.name
-
 
 def _sd():
     # Imported lazily so the pure helpers below work without PortAudio
@@ -56,20 +48,13 @@ def _sd():
     return sounddevice
 
 
-def list_input_devices(include_loopback: bool = True) -> list[InputDevice]:
-    """Microphones on the default host API, then system audio sources.
+def list_microphones() -> list[InputDevice]:
+    """Microphones on the default host API.
 
     Windows lists every microphone several times (MME, DirectSound, WASAPI,
     WDM-KS). Showing only the default host API avoids duplicates and uses
     one that resamples to 16 kHz for us.
     """
-    devices = _microphones()
-    if include_loopback:
-        devices += list_loopback_devices()
-    return devices
-
-
-def _microphones() -> list[InputDevice]:
     sd = _sd()
     try:
         default_hostapi = sd.query_devices(kind="input")["hostapi"]
@@ -151,15 +136,67 @@ def list_loopback_devices() -> list[InputDevice]:
         pa.terminate()
 
 
-def resolve_device(label: str | None) -> InputDevice | None:
-    """The device saved in settings (by its label), or None for the default mic."""
-    if not label:
+def speakers_supported() -> bool:
+    """Whether system audio can be recorded here (Windows, with PyAudioWPatch)."""
+    return _pyaudio() is not None
+
+
+def resolve_microphone(name: str | None) -> InputDevice | None:
+    """The microphone saved in settings, or None for the default one."""
+    if not name:
         return None
-    for device in list_input_devices(include_loopback=label.startswith(LOOPBACK_PREFIX)):
-        if device.label == label:
+    for device in list_microphones():
+        if device.name == name:
             return device
-    log.warning("Saved audio source %r not found; using the default microphone", label)
+    log.warning("Saved microphone %r not found; using the default microphone", name)
     return None
+
+
+def default_microphone_name() -> str | None:
+    """The name of the system's default microphone, if there is one."""
+    try:
+        return _sd().query_devices(kind="input")["name"]
+    except Exception:
+        return None
+
+
+def resolve_speaker(name: str | None) -> InputDevice:
+    """The output to record, by its name in settings; None means the default speakers.
+
+    The default is looked up each time, so it follows whatever Windows is
+    playing to right now. A saved output that has gone falls back to the
+    default speakers, not to a microphone, so the source the user picked is kept.
+    """
+    pyaudio = _pyaudio()
+    if pyaudio is None:
+        raise RuntimeError("System audio recording isn't available on this computer")
+    pa = pyaudio.PyAudio()
+    try:
+        return _pick_speaker(pa, name)
+    finally:
+        pa.terminate()
+
+
+def _pick_speaker(pa, name: str | None) -> InputDevice:  # noqa: ANN001
+    named = _named_loopbacks(pa)
+    if not named:
+        raise RuntimeError("No speakers or headphones to record from")
+    if name:
+        for n, info in named:
+            if n == name:
+                return InputDevice(index=info["index"], name=n, loopback=True)
+        log.warning("Saved speaker %r not found; using the default speakers", name)
+    try:
+        default = pa.get_default_wasapi_loopback()
+    except Exception:
+        log.debug("No default loopback device", exc_info=True)
+        default = None
+    if default is not None:
+        for n, info in named:
+            if info["index"] == default["index"]:
+                return InputDevice(index=info["index"], name=n, loopback=True)
+    n, info = named[0]
+    return InputDevice(index=info["index"], name=n, loopback=True)
 
 
 def downmix(interleaved: np.ndarray, channels: int) -> np.ndarray:

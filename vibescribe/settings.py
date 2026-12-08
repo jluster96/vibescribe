@@ -18,6 +18,11 @@ log = logging.getLogger(__name__)
 
 SETTINGS_FILENAME = "settings.json"
 ENGINES = {"local": "Local (offline)", "cloud": "Cloud API (your key)"}
+# What a recording listens to: a microphone, or what the speakers play.
+SOURCES = ("mic", "speaker")
+# Before the microphone and speaker were separate settings, one "device_name"
+# held either, with this in front of an output device's name.
+_LEGACY_SPEAKER_PREFIX = "System audio: "
 
 
 @dataclass
@@ -26,9 +31,12 @@ class Settings:
     auto_paste: bool = True
     model: str = DEFAULT_MODEL
     language: str = DEFAULT_LANGUAGE
-    # Saved by name rather than PortAudio index, because indices shift when
-    # devices are plugged in or removed. None means the system default.
-    device_name: str | None = None
+    # Devices are saved by name rather than PortAudio index, because indices
+    # shift when devices are plugged in or removed. None means the default.
+    mic_device_name: str | None = None
+    speaker_device_name: str | None = None
+    # Which of the two the next recording uses: "mic" or "speaker".
+    source: str = "mic"
     # Names, jargon or product terms that Whisper should spell correctly.
     vocabulary: str = ""
     # "local" (offline, default) or "cloud" (bring-your-own-key API).
@@ -45,6 +53,7 @@ class Settings:
 
     @classmethod
     def from_dict(cls, data: dict) -> Settings:
+        data = _migrate_device_name(data)
         known = {f.name for f in fields(cls)}
         settings = cls(**{k: v for k, v in data.items() if k in known})
         settings._validate()
@@ -67,8 +76,12 @@ class Settings:
         self.save_history = bool(self.save_history)
         if not _is_int(self.overlay_x) or not _is_int(self.overlay_y):
             self.overlay_x = self.overlay_y = None
-        if self.device_name is not None and not isinstance(self.device_name, str):
-            self.device_name = None
+        for name in ("mic_device_name", "speaker_device_name"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value):
+                setattr(self, name, None)
+        if self.source not in SOURCES:
+            self.source = defaults.source
         if not isinstance(self.vocabulary, str):
             self.vocabulary = ""
         if self.engine not in ENGINES:
@@ -77,6 +90,22 @@ class Settings:
             self.cloud_base_url = defaults.cloud_base_url
         if not isinstance(self.cloud_model, str) or not self.cloud_model.strip():
             self.cloud_model = defaults.cloud_model
+
+
+def _migrate_device_name(data: dict) -> dict:
+    """Split the single ``device_name`` of older versions into mic or speaker."""
+    if "device_name" not in data:
+        return data
+    data = dict(data)
+    old = data.pop("device_name")
+    if not isinstance(old, str) or not old:
+        return data
+    if old.startswith(_LEGACY_SPEAKER_PREFIX):
+        data.setdefault("speaker_device_name", old[len(_LEGACY_SPEAKER_PREFIX) :] or None)
+        data.setdefault("source", "speaker")
+    else:
+        data.setdefault("mic_device_name", old)
+    return data
 
 
 def _is_int(value: object) -> bool:

@@ -119,6 +119,7 @@ class Waveform(tk.Canvas):
         timer_font: tuple | None = None,
         timer_width: int = 0,
         pad_x: int = 0,
+        pad_left: int | None = None,
         idle_color: str = theme.IDLE,
         pill: tuple[str, str] | None = None,
         radius: float | None = None,
@@ -146,6 +147,7 @@ class Waveform(tk.Canvas):
         self._message_font_size = message_font_size
         self._timer_width = timer_width
         self._pad_x = pad_x
+        self._pad_left = pad_x if pad_left is None else pad_left  # room for a button
         # Bars are blended toward this color to dim them.
         self._under = pill[0] if pill is not None else bg
         # A pill is drawn on a transparent image; otherwise the image is opaque.
@@ -156,6 +158,10 @@ class Waveform(tk.Canvas):
         self._colors = [theme.gradient_at(i / max(1, self._bars - 1)) for i in range(self._bars)]
         # Set by the floating window to show frames itself (see overlay.py).
         self.on_render: Callable[[Image.Image], None] | None = None
+        # Draws more onto each frame, such as the floating window's source button.
+        self.decorate: Callable[[Image.Image], None] | None = None
+        # Shown at full opacity even while idle, as while the pointer is over it.
+        self.highlight = False
 
         self._photo: ImageTk.PhotoImage | None = None
         self._image = self.create_image(0, 0, anchor="nw")
@@ -177,12 +183,14 @@ class Waveform(tk.Canvas):
 
     @property
     def opacity(self) -> float:
-        return self._idle_opacity if self._state == "idle" else 1.0
+        if self._state == "idle" and not self.highlight:
+            return self._idle_opacity
+        return 1.0
 
     def _resize(self, width: int) -> None:
         self._width = width
         # The timer has a fixed slot on the right, so the bars don't move when it changes.
-        left = self._pad_x
+        left = self._pad_left
         right = width - self._pad_x - self._timer_width
         step = max(1.0, (right - left) / self._bars)
         self._bar_width = max(2.0, min(step * 0.45, self._height / 8))
@@ -231,8 +239,10 @@ class Waveform(tk.Canvas):
                 self._background,
                 self._pill,
                 self._radius,
-                self.opacity,
             )
+        if self.decorate is not None:
+            self.decorate(image)
+        image = _fade(image, self.opacity)
         if self.on_render is not None:
             self.on_render(image)
         elif self._photo is not None:

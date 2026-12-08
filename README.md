@@ -17,7 +17,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **History that sticks around.** Past transcriptions are kept between sessions, grouped by day and searchable, each with Copy and Delete (with Undo). Turn saving off in Settings if you'd rather not keep them.
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
-- **Transcribe what your computer plays.** On Windows, pick your speakers or headphones as the audio source to transcribe a meeting, video or podcast instead of your voice.
+- **Transcribe what your computer plays.** On Windows, flip the **Mic | Speaker** switch to transcribe a meeting, video or podcast instead of your voice, and flip it back to dictate.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -75,6 +75,8 @@ There's no menu bar icon on macOS. Use the Dock icon to bring the window back, *
 
 You can also click the round **Record** button in the window, then click it again to stop. That transcription is copied to the clipboard rather than pasted, since VibeScribe has the focus. **Play** replays the last recording and **Transcribe again** (↻) runs it through the model once more. While a transcription is running, **Cancel** discards it.
 
+On Windows, the **Mic | Speaker** switch next to Settings picks what the next recording listens to: your microphone, or whatever your speakers or headphones are playing. Hover over either side to see which device it will use. While the window is minimized, the round button on the left of the floating pill does the same, and the tray menu has it under **Listen to**. The switch is locked while recording or transcribing, and your choice is kept after a restart.
+
 In the history list, Tab to a transcription and use ↑ and ↓ to move between them, **C** or Enter to copy, and Delete to remove one. Ctrl+Z (⌘Z) undoes a delete.
 
 Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
@@ -85,7 +87,8 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | --- | --- |
 | Paste into the active app | Types the transcription where your cursor is, as well as copying it |
 | Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
-| Audio source | A microphone (or the default one). On Windows, also your speakers or headphones, listed as *System audio: …*, to record what they play. If the saved source is gone, the default microphone is used |
+| Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
+| Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
 | Engine | **Local (offline)** or **Cloud API (your key)** |
 | Language | A specific language, or auto-detect |
 | Custom words | Names and terms Whisper should spell correctly |

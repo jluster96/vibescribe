@@ -107,6 +107,12 @@ def _mic(pen: _Pen) -> None:
     pen.line((12, 18), (12, 21))
 
 
+def _speaker(pen: _Pen) -> None:
+    pen.outline([(4, 9), (4, 15), (8, 15), (13, 19), (13, 5), (8, 9)])
+    pen.arc(13, 12, 5, -45, 45)
+    pen.arc(13, 12, 8.5, -45, 45)
+
+
 def _stop(pen: _Pen) -> None:
     pen.rect(5, 5, 19, 19, 3, fill=True)
 
@@ -158,6 +164,7 @@ def _check(pen: _Pen) -> None:
 
 _ICONS: dict[str, tuple[Callable[[_Pen], None], float]] = {
     "mic": (_mic, 2.0),
+    "speaker": (_speaker, 2.0),
     "stop": (_stop, 2.0),
     "play": (_play, 1.5),
     "refresh": (_refresh, 2.0),

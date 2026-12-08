@@ -29,41 +29,63 @@ def _bind_activate(widget: tk.Misc, invoke: Callable[[], None]) -> None:
 
 
 class Tooltip:
-    """A small label shown after hovering over ``widget`` for a moment."""
+    """A small label shown after hovering over ``widget`` for a moment.
 
-    def __init__(self, widget: tk.Misc, text: str, font: tuple) -> None:
+    ``text`` may be a function, called when the tip is shown, for text that
+    changes (such as the device a source will use). With ``bind`` False the
+    owner calls ``schedule`` and ``hide`` itself, for a tip on part of a widget.
+    """
+
+    def __init__(
+        self,
+        widget: tk.Misc,
+        text: str | Callable[[], str],
+        font: tuple,
+        bind: bool = True,
+    ) -> None:
         self._widget = widget
         self.text = text
         self._font = font
         self._job: str | None = None
         self._tip: tk.Toplevel | None = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<ButtonPress>", self.hide, add="+")
+        self._anchor: tuple[int, int] | None = None
+        if bind:
+            widget.bind("<Enter>", lambda _e: self.schedule(), add="+")
+            widget.bind("<Leave>", self.hide, add="+")
+            widget.bind("<ButtonPress>", self.hide, add="+")
 
-    def _schedule(self, _event: tk.Event | None = None) -> None:
+    def schedule(self, x: int | None = None, width: int | None = None) -> None:
+        """Show after a moment, centered under ``x``..``x + width`` of the widget (default: all)."""
         self.hide()
+        self._anchor = (x, width) if x is not None and width is not None else None
         self._job = self._widget.after(TOOLTIP_DELAY_MS, self._show)
 
     def _show(self) -> None:
         self._job = None
-        if not self.text or not self._widget.winfo_viewable():
+        text = self.text() if callable(self.text) else self.text
+        if not text or not self._widget.winfo_viewable():
             return
         tip = tk.Toplevel(self._widget)
         tip.overrideredirect(True)
         tip.attributes("-topmost", True)
         tk.Label(
             tip,
-            text=self.text,
+            text=text,
             bg="#f0f0f0",
             fg=theme.BG,
             font=self._font,
             padx=8,
             pady=3,
+            justify="left",
         ).pack()
         tip.update_idletasks()
-        x = self._widget.winfo_rootx() + (self._widget.winfo_width() - tip.winfo_width()) // 2
+        left, width = self._anchor or (0, self._widget.winfo_width())
+        x = self._widget.winfo_rootx() + left + (width - tip.winfo_width()) // 2
         y = self._widget.winfo_rooty() + self._widget.winfo_height() + 6
+        if y + tip.winfo_height() > self._widget.winfo_screenheight():
+            # No room below, as for the pill near the bottom of the screen.
+            y = self._widget.winfo_rooty() - tip.winfo_height() - 6
+        x = max(0, min(x, self._widget.winfo_screenwidth() - tip.winfo_width()))
         tip.geometry(f"+{x}+{y}")
         self._tip = tip
 
@@ -212,9 +234,10 @@ class IconButton(_CanvasControl):
 class MicButton(_CanvasControl):
     """The round Record button.
 
-    Idle: blue with a microphone. Recording: a red stop button with a pulsing
-    ring. Transcribing: disabled, grey, with an amber spinner. Call ``tick``
-    every animation frame while recording or transcribing.
+    Idle: blue with the source's icon (a microphone or a speaker). Recording:
+    a red stop button with a pulsing ring. Transcribing: disabled, grey, with
+    an amber spinner. Call ``tick`` every animation frame while recording or
+    transcribing.
     """
 
     def __init__(self, parent: tk.Misc, diameter: int, command: Callable[[], None], bg: str):
@@ -225,6 +248,7 @@ class MicButton(_CanvasControl):
         self._size = size
         self._command = command
         self._state = "idle"
+        self._glyph = "mic"
         self._t = 0.0
         self._cache: dict[tuple, ImageTk.PhotoImage] = {}
         self._photo: ImageTk.PhotoImage | None = None
@@ -234,6 +258,12 @@ class MicButton(_CanvasControl):
     @property
     def state(self) -> str:
         return self._state
+
+    def set_glyph(self, glyph: str) -> None:
+        """The icon shown while idle: "mic" or "speaker"."""
+        if glyph != self._glyph:
+            self._glyph = glyph
+            self.redraw()
 
     def set_state(self, state: str) -> None:
         if state == self._state:
@@ -294,7 +324,7 @@ class MicButton(_CanvasControl):
                 else theme.ACCENT
             )
             disc(r, fill)
-            glyph, glyph_size = "mic", round(self._d * 0.4)
+            glyph, glyph_size = self._glyph, round(self._d * 0.4)
             glyph_color = "#ffffff"
         if self.focused and self.enabled:
             ring_r = r + 2.5 * s
@@ -312,7 +342,7 @@ class MicButton(_CanvasControl):
 
     def redraw(self) -> None:
         animated = self._state != "idle"
-        key = (self._state, self.hover, self.pressed, self.focused)
+        key = (self._state, self._glyph, self.hover, self.pressed, self.focused)
         if not animated and key in self._cache:
             photo = self._cache[key]
         else:
@@ -481,6 +511,162 @@ class PillButton(_CanvasControl):
             self._cache[key] = ImageTk.PhotoImage(img)
         self.itemconfigure(self._bg_item, image=self._cache[key])
         self.itemconfigure(self._label, fill=theme.TEXT_STRONG if self.hover else "#c8c8c8")
+
+
+class SegmentedControl(_CanvasControl):
+    """A row of options with one selected, such as Mic | Speaker.
+
+    ``options`` are ``(value, icon, label)``. Clicking an option calls
+    ``command(value)``; the owner then shows it with ``set_value``, so a
+    refused change leaves the control as it was. Space or Enter picks the next
+    option, Left and Right move along. ``tooltip(value)`` gives an option's
+    tooltip when it's shown, so it can name a device that changes.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        options: list[tuple[str, str, str]],
+        value: str,
+        command: Callable[[str], None],
+        px: Callable[[float], int],
+        bg: str,
+        font_size: int,
+        tooltip: Callable[[str], str] | None = None,
+        tooltip_font: tuple = ("TkDefaultFont", 9),
+    ) -> None:
+        # Not self._options: Tk widgets use that name for a method.
+        self._choices = options
+        self._value = value
+        self._command = command
+        self._border, self._pad, self._gap = 1, px(3), px(2)
+        self._seg_h, self._seg_pad, self._icon_size = px(28), px(12), px(16)
+        self._icon_gap, self._radius = px(6), px(theme.RADIUS)
+        self._font = icons.load_font(font_size)
+        self._segments: list[tuple[int, int]] = []  # x and width of each option
+        x = self._border + self._pad
+        for _value, _icon, label in options:
+            text_w = round(self._font.getlength(label))
+            width = 2 * self._seg_pad + self._icon_size + self._icon_gap + text_w
+            self._segments.append((x, width))
+            x += width + self._gap
+        width = x - self._gap + self._pad + self._border
+        height = self._seg_h + 2 * (self._pad + self._border)
+        super().__init__(parent, width, height, bg)
+        self._width, self._height = width, height
+        self._hover_index: int | None = None
+        self._press_index: int | None = None
+        self._tip_value: str | None = None
+        self._cache: dict[tuple, ImageTk.PhotoImage] = {}
+        self._item = self.create_image(0, 0, anchor="nw")
+        self.tooltip = (
+            Tooltip(self, lambda: tooltip(self._tip_value or self._value), tooltip_font, bind=False)
+            if tooltip
+            else None
+        )
+        # <Enter> too: a pointer that arrives and stops sends no <Motion>.
+        self.bind("<Enter>", self._on_motion, add="+")
+        self.bind("<Motion>", self._on_motion, add="+")
+        self.bind("<Leave>", lambda _e: self._hover_at(None), add="+")
+        self.bind("<ButtonPress-1>", self._on_button, add="+")
+        self.bind("<Left>", lambda _e: self._step(-1))
+        self.bind("<Right>", lambda _e: self._step(1))
+        self.redraw()
+
+    @property
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str) -> None:
+        if value != self._value:
+            self._value = value
+            self.redraw()
+
+    def _index_at(self, x: int) -> int | None:
+        for i, (left, width) in enumerate(self._segments):
+            if left - self._gap / 2 <= x < left + width + self._gap / 2:
+                return i
+        return None
+
+    def _on_motion(self, event: tk.Event) -> None:
+        self._hover_at(self._index_at(event.x))
+
+    def _hover_at(self, index: int | None) -> None:
+        if index == self._hover_index:
+            return
+        self._hover_index = index
+        if self.tooltip is not None:
+            if index is None:
+                self.tooltip.hide()
+            else:
+                self._tip_value = self._choices[index][0]
+                self.tooltip.schedule(*self._segments[index])
+        self.redraw()
+
+    def _on_button(self, event: tk.Event) -> None:
+        self._press_index = self._index_at(event.x)
+        if self.tooltip is not None:
+            self.tooltip.hide()
+
+    def _on_release(self, event: tk.Event) -> None:
+        was_pressed = self.pressed
+        self._set(pressed=False)
+        index = self._index_at(event.x)
+        inside = 0 <= event.y < self.winfo_height()
+        if was_pressed and inside and index is not None and index == self._press_index:
+            self._choose(self._choices[index][0])
+
+    def _step(self, delta: int) -> None:
+        values = [o[0] for o in self._choices]
+        i = values.index(self._value) if self._value in values else 0
+        j = i + delta
+        if 0 <= j < len(values):
+            self._choose(values[j])
+
+    def invoke(self) -> None:
+        values = [o[0] for o in self._choices]
+        i = values.index(self._value) if self._value in values else -1
+        self._choose(values[(i + 1) % len(values)])
+
+    def _choose(self, value: str) -> None:
+        if self.enabled and value != self._value:
+            self._command(value)
+
+    def redraw(self) -> None:
+        hover = self._hover_index if self.enabled else None
+        key = (self._value, hover, self.focused and self.enabled, self.enabled)
+        photo = self._cache.get(key)
+        if photo is None:
+            photo = self._cache[key] = ImageTk.PhotoImage(self._render(hover))
+        self.itemconfigure(self._item, image=photo)
+
+    def _render(self, hover: int | None) -> Image.Image:
+        w, h = self._width, self._height
+        focused = self.focused and self.enabled
+        img = icons.rounded_rect(
+            w, h, self._radius, theme.SURFACE, theme.ACCENT if focused else theme.BORDER
+        )
+        top = self._border + self._pad
+        inner_r = max(2, self._radius - self._pad)
+        for i, (value, _icon, _label) in enumerate(self._choices):
+            x, width = self._segments[i]
+            fill = "#454545" if value == self._value else "#333333" if i == hover else None
+            if fill:
+                img.alpha_composite(icons.rounded_rect(width, self._seg_h, inner_r, fill), (x, top))
+        draw = ImageDraw.Draw(img)
+        for i, (value, icon_name, label) in enumerate(self._choices):
+            x, _width = self._segments[i]
+            color = theme.TEXT_STRONG if value == self._value or i == hover else theme.TEXT_MUTED
+            glyph = icons.icon(icon_name, self._icon_size, color)
+            ix = x + self._seg_pad
+            img.alpha_composite(glyph, (ix, top + (self._seg_h - self._icon_size) // 2))
+            tx = ix + self._icon_size + self._icon_gap
+            draw.text((tx, top + self._seg_h / 2), label, font=self._font, fill=color, anchor="lm")
+        if not self.enabled:
+            # Faded toward the background, like the mockup's locked switch.
+            under = Image.new("RGBA", img.size, self["bg"])
+            img = Image.blend(under, Image.alpha_composite(under, img), 0.45)
+        return img
 
 
 class ThinScrollbar(tk.Canvas):
