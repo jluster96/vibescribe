@@ -53,7 +53,7 @@ python -m vibescribe
 
 On a Mac, use `source .venv/bin/activate` instead of `.venv\Scripts\activate`. If you use Homebrew's Python, install Tk support first with `brew install python-tk`.
 
-You can also `pip install .` to get a `vibescribe` command. On Windows, `run.bat` launches the app without a console window, using uv if it's installed and plain Python otherwise.
+You can also `pip install .` to get a `vibescribe` command.
 
 ### macOS
 
