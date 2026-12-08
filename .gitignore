@@ -18,6 +18,8 @@ venv/
 *.wav
 settings.json
 *.log
+.claude
+CLAUDE.md
 
 # Executables
 *.exe
