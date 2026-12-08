@@ -76,6 +76,8 @@ def _smoke_check() -> None:
         # Creating a lock starts a child process on macOS (the resource tracker),
         # which used to relaunch the packaged app. smoke_test.py counts starts.
         multiprocessing.RLock()
+        if sys.platform == "win32":
+            import pyaudiowpatch  # noqa: F401  (system audio sources)
         log.info("Smoke test: speech engine imports OK")
     except Exception:
         log.exception("Smoke test: speech engine check failed")

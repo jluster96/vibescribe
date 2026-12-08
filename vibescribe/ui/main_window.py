@@ -430,7 +430,10 @@ class MainWindow:
                 self._set_status("Recording")
         elif not self._heard_sound and not self._warned_silent and elapsed > SILENT_MIC_SECONDS:
             self._warned_silent = True
-            self._set_status("Can't hear anything. Check the microphone in Settings.")
+            if self._recorder.is_loopback:
+                self._set_status("Nothing is playing on the audio source.")
+            else:
+                self._set_status("Can't hear anything. Check the microphone in Settings.")
 
     # --- history ---------------------------------------------------------
 
@@ -480,10 +483,13 @@ class MainWindow:
         if self._player.is_playing:
             self._player.stop()
         try:
-            self._recorder.start(audio.resolve_device(self.settings.device_name))
+            device = audio.resolve_device(self.settings.device_name)
+            self._recorder.start(device)
         except Exception as exc:
             log.exception("Could not start recording")
-            self._set_status("Microphone error")
+            self._set_status(
+                "System audio error" if self._recorder.is_loopback else "Microphone error"
+            )
             messagebox.showerror(
                 "VibeScribe", f"Couldn't start recording:\n{exc}", parent=self.root
             )
@@ -502,6 +508,12 @@ class MainWindow:
             clip = self._recorder.stop()
         finally:
             self._recording_source = None
+        if self._recorder.nothing_played:
+            # Don't send silence to Whisper: it tends to invent text for it.
+            self._set_status("Ready")
+            self._refresh_state()
+            self.toast.show("Nothing was playing on the audio source.")
+            return
         if audio.is_too_short(clip):
             self._set_status("Ready")
             self._refresh_state()

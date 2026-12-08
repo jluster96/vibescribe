@@ -17,6 +17,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **History that sticks around.** Past transcriptions are kept between sessions, grouped by day and searchable, each with Copy and Delete (with Undo). Turn saving off in Settings if you'd rather not keep them.
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
+- **Transcribe what your computer plays.** On Windows, pick your speakers or headphones as the audio source to transcribe a meeting, video or podcast instead of your voice.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -84,7 +85,7 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | --- | --- |
 | Paste into the active app | Types the transcription where your cursor is, as well as copying it |
 | Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
-| Microphone | Input device, or the system default |
+| Audio source | A microphone (or the default one). On Windows, also your speakers or headphones, listed as *System audio: …*, to record what they play. If the saved source is gone, the default microphone is used |
 | Engine | **Local (offline)** or **Cloud API (your key)** |
 | Language | A specific language, or auto-detect |
 | Custom words | Names and terms Whisper should spell correctly |

@@ -22,7 +22,7 @@ from vibescribe.ui.widgets import ToggleSwitch
 if TYPE_CHECKING:
     from vibescribe.ui.main_window import MainWindow
 
-SYSTEM_DEFAULT_DEVICE = "System default"
+SYSTEM_DEFAULT_DEVICE = "Default microphone"
 CUSTOM_PROVIDER = "Custom"
 
 
@@ -113,14 +113,16 @@ class SettingsDialog:
         row += 1
 
         self.device_var = tk.StringVar()
-        device_names = [SYSTEM_DEFAULT_DEVICE] + [d.name for d in app.input_devices()]
+        device_names = [SYSTEM_DEFAULT_DEVICE] + [d.label for d in app.input_devices()]
         current = s.device_name if s.device_name in device_names else SYSTEM_DEFAULT_DEVICE
         self.device_var.set(current)
         device_box = ttk.Combobox(
             body, textvariable=self.device_var, values=device_names, state="readonly", width=36
         )
         device_box.bind("<<ComboboxSelected>>", lambda _e: self._on_device())
-        field("Microphone", device_box)
+        field("Audio source", device_box)
+        # Device names can be long: use the full width, like Provider.
+        device_box.grid_configure(columnspan=2)
 
         data_dir = visible_app_data_dir()
         ttk.Label(body, text=str(data_dir), style="Muted.TLabel", wraplength=300).grid(
@@ -246,7 +248,7 @@ class SettingsDialog:
             label_font = tkfont.Font(font=ttk.Style().lookup("TLabel", "font"))
         except tk.TclError:
             pass
-        labels = ("Push-to-talk key", "Custom words", "API base URL", "Microphone")
+        labels = ("Push-to-talk key", "Custom words", "API base URL", "Audio source")
         label_width = max(label_font.measure(t) for t in labels) + 16
         for grid in (body, self.local_frame, self.cloud_frame):
             grid.columnconfigure(0, minsize=label_width)
