@@ -283,9 +283,12 @@ class HistoryView(tk.Frame):
         del self._entries[index]
         card = self._cards.get(entry_id)
         had_focus = card is not None and self.focus_get() is card
+        # Its place among the cards on screen, which a search may have filtered.
+        shown = self._ordered_cards()
+        position = shown.index(card) if card in shown else 0
         self._render()
         if had_focus:
-            self._focus_index(index)
+            self._focus_index(position)
 
     def restore(self, entry: Entry) -> None:
         """Put back an entry removed a moment ago (Undo)."""
