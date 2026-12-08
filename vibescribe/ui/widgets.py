@@ -606,12 +606,23 @@ class SearchBox(RoundedPanel):
         self._placeholder = tk.Label(
             self.inner, text=placeholder, font=font, bg=FIELD, fg=theme.TEXT_FAINT, cursor="xterm"
         )
-        self._placeholder.bind("<Button-1>", lambda _e: self.entry.focus_set())
         self.entry.bind("<FocusIn>", lambda _e: self._sync(focused=True))
         self.entry.bind("<FocusOut>", lambda _e: self._sync(focused=False))
         self.entry.bind("<Escape>", lambda _e: self.clear())
         self.var.trace_add("write", lambda *_: self._changed())
+        # Tk leaves focus where it is when you click something that doesn't take
+        # it, such as the list; so a click anywhere else leaves the field.
+        self.bind_all("<Button-1>", self._on_click_anywhere, add="+")
         self._sync(focused=False)
+
+    def _on_click_anywhere(self, event: tk.Event) -> None:
+        widget = event.widget
+        inside = isinstance(widget, tk.Misc) and str(widget).startswith(str(self))
+        if inside:
+            if widget is not self.entry:  # the icon, the placeholder or the padding
+                self.entry.focus_set()
+        elif self.focus_get() is self.entry:
+            self.winfo_toplevel().focus_set()
 
     @property
     def query(self) -> str:
@@ -645,8 +656,10 @@ class Toast(tk.Canvas):
         self._photos: list[ImageTk.PhotoImage] = []
         self.tag_bind("undo", "<Enter>", lambda _e: self._hover_undo(True))
         self.tag_bind("undo", "<Leave>", lambda _e: self._hover_undo(False))
-        self.tag_bind("undo", "<Button-1>", lambda _e: self.undo())
-        self._undo_box: tuple[int, int, int, int] | None = None
+        # Run after the click is handled: Undo redraws the list under the pointer.
+        self.tag_bind("undo", "<Button-1>", lambda _e: self.after_idle(self.undo))
+        self._undo_bg: int | None = None
+        self._undo_images: tuple[ImageTk.PhotoImage, ImageTk.PhotoImage] | None = None
 
     @property
     def can_undo(self) -> bool:
@@ -667,11 +680,27 @@ class Toast(tk.Canvas):
         self._photos.append(ImageTk.PhotoImage(bg))
         self.create_image(0, 0, image=self._photos[-1], anchor="nw")
         self.create_text(pad, height / 2, text=text, font=self._font, fill=theme.BG, anchor="w")
+        self._undo_bg = None
         if undo:
-            ux = pad + text_w + gap
+            # Both looks are made once here; hovering only swaps between them.
+            ux, uy = pad + text_w + gap, px(5)
             uh = height - px(10)
-            self._undo_box = (ux, px(5), undo_w, uh)
-            self._hover_undo(False)
+            radius = px(theme.RADIUS) - px(4)
+            self._undo_images = (
+                ImageTk.PhotoImage(icons.rounded_rect(undo_w, uh, radius, theme.BG)),
+                ImageTk.PhotoImage(icons.rounded_rect(undo_w, uh, radius, "#3a3a3a")),
+            )
+            self._undo_bg = self.create_image(
+                ux, uy, image=self._undo_images[0], anchor="nw", tags="undo"
+            )
+            self.create_text(
+                ux + undo_w / 2,
+                uy + uh / 2,
+                text="Undo",
+                font=self._bold,
+                fill="#ffffff",
+                tags="undo",
+            )
         self.configure(width=width, height=height)
         self.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
         tk.Misc.lift(self)  # Canvas.lift raises canvas items, not the widget
@@ -680,18 +709,9 @@ class Toast(tk.Canvas):
         self._job = self.after(ms, self.hide)
 
     def _hover_undo(self, hover: bool) -> None:
-        if self._undo_box is None or self._undo is None:
+        if self._undo_bg is None or self._undo_images is None:
             return
-        ux, uy, uw, uh = self._undo_box
-        self.delete("undo")
-        fill = "#3a3a3a" if hover else theme.BG
-        img = icons.rounded_rect(uw, uh, self._px(theme.RADIUS) - self._px(4), fill)
-        photo = ImageTk.PhotoImage(img)
-        self._photos.append(photo)
-        self.create_image(ux, uy, image=photo, anchor="nw", tags="undo")
-        self.create_text(
-            ux + uw / 2, uy + uh / 2, text="Undo", font=self._bold, fill="#ffffff", tags="undo"
-        )
+        self.itemconfigure(self._undo_bg, image=self._undo_images[1 if hover else 0])
         self.configure(cursor="hand2" if hover else "")
 
     def undo(self) -> None:
@@ -705,7 +725,7 @@ class Toast(tk.Canvas):
             self.after_cancel(self._job)
             self._job = None
         self._undo = None
-        self._undo_box = None
+        self.configure(cursor="")
         self.place_forget()
 
 
