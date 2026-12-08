@@ -17,7 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
-from vibescribe import cloud
+from vibescribe import calls, cloud
+from vibescribe.audio import SAMPLE_RATE
 from vibescribe.models import whisper_language
 from vibescribe.paths import app_data_dir, store_python_data_dirs
 
@@ -56,6 +57,13 @@ class Request:
     vocabulary: str = ""
     cloud_base_url: str = cloud.DEFAULT_PROVIDER.base_url
     cloud_model: str = cloud.DEFAULT_PROVIDER.model
+    # A call: ``audio`` is the microphone (you), this is the system audio
+    # (the others). The result is a transcript with labelled turns.
+    others_audio: np.ndarray | None = None
+
+    @property
+    def is_call(self) -> bool:
+        return self.others_audio is not None
 
 
 StatusCallback = Callable[[str], None]
@@ -144,7 +152,9 @@ class Transcriber:
     def _transcribe(self, request: Request, on_done: ResultCallback) -> None:
         self._on_status("Transcribing…")
         try:
-            if request.engine == "cloud":
+            if request.is_call:
+                text = self._transcribe_call(request)
+            elif request.engine == "cloud":
                 text = self._transcribe_cloud(request)
             else:
                 text = self._transcribe_local(request)
@@ -160,20 +170,65 @@ class Transcriber:
     def _transcribe_local(self, request: Request) -> str:
         if self._model is None:
             raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
-        segments, _ = self._model.transcribe(
-            request.audio,
-            language=whisper_language(request.language),
-            initial_prompt=request.vocabulary.strip() or None,
-            vad_filter=True,  # skip silence; reduces hallucinated text
-            condition_on_previous_text=False,
-            beam_size=5,
-        )
+        segments, _ = self._model.transcribe(request.audio, **self._local_options(request))
         return "".join(segment.text for segment in segments).strip()
 
-    def _transcribe_cloud(self, request: Request) -> str:
+    def _transcribe_call(self, request: Request) -> str:
+        tracks = (("your side", request.audio), ("the other side", request.others_audio))
+        found = []
+        for number, (side, audio) in enumerate(tracks, 1):
+            self._on_status(f"Transcribing call: {side} ({number} of 2)…")
+            if audio is None or audio.size == 0:
+                found.append([])
+                continue
+            raw = self._segments(request, audio)
+            found.append(
+                [calls.Segment(s, e, t, calls.segment_level(audio, s, e)) for s, e, t in raw]
+            )
+        return calls.transcript(found[0], found[1])
+
+    def _segments(self, request: Request, audio: np.ndarray) -> list[tuple[float, float, str]]:
+        """Timestamped segments ``(start, end, text)`` of one track."""
+        if request.engine != "cloud":
+            if self._model is None:
+                raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
+            segments, _ = self._model.transcribe(audio, **self._local_options(request))
+            return [(s.start, s.end, s.text) for s in segments]
+        key = self._api_key(request)
+        out = []
+        # In pieces small enough to upload, with their times moved back into place.
+        for a, b in calls.chunk_bounds(audio):
+            offset = a / SAMPLE_RATE
+            for s, e, t in cloud.transcribe_segments(
+                audio[a:b],
+                base_url=request.cloud_base_url,
+                model=request.cloud_model,
+                api_key=key,
+                language=whisper_language(request.language),
+                prompt=request.vocabulary.strip() or None,
+            ):
+                out.append((s + offset, e + offset, t))
+        return out
+
+    @staticmethod
+    def _local_options(request: Request) -> dict:
+        return {
+            "language": whisper_language(request.language),
+            "initial_prompt": request.vocabulary.strip() or None,
+            "vad_filter": True,  # skip silence; reduces hallucinated text
+            "condition_on_previous_text": False,
+            "beam_size": 5,
+        }
+
+    @staticmethod
+    def _api_key(request: Request) -> str:
         key = cloud.get_api_key(request.cloud_base_url)
         if not key:
             raise cloud.CloudError("No API key set. Add one in Settings, or switch to Local.")
+        return key
+
+    def _transcribe_cloud(self, request: Request) -> str:
+        key = self._api_key(request)
         return cloud.transcribe(
             request.audio,
             base_url=request.cloud_base_url,

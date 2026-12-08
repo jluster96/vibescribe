@@ -91,3 +91,39 @@ def test_http_error_message_includes_detail():
 
 def test_key_account_is_per_host():
     assert cloud._key_account("https://api.groq.com/openai/v1") == "api.groq.com"
+
+
+def test_transcribe_segments_asks_for_timestamps(monkeypatch):
+    sent = {}
+
+    def fake_request(audio, base_url, model, api_key, language, prompt, fmt, extra=None):
+        sent.update(fmt=fmt, extra=extra)
+        return {"text": "Hi there", "segments": [{"start": 0.5, "end": 1.5, "text": " Hi there"}]}
+
+    monkeypatch.setattr(cloud, "_request", fake_request)
+    segments = cloud.transcribe_segments(np.zeros(16_000, np.float32), "u", "whisper-1", "k")
+    assert segments == [(0.5, 1.5, " Hi there")]
+    assert sent == {"fmt": "verbose_json", "extra": {"timestamp_granularities[]": "segment"}}
+
+
+def test_missing_segments_give_a_clear_error():
+    with pytest.raises(cloud.CloudError, match="didn't return timestamps"):
+        cloud.parse_segments({"text": "words but no timestamps"}, "gpt-4o-transcribe")
+    with pytest.raises(cloud.CloudError, match="without timestamps"):
+        cloud.parse_segments({"segments": [{"text": "no times"}]})
+    # Silence comes back as empty text and no segments: not an error.
+    assert cloud.parse_segments({"text": ""}) == []
+
+
+def test_verbose_json_against_a_server(server):
+    base_url, received = server
+    # The stand-in server returns plain json without segments.
+    with pytest.raises(cloud.CloudError, match="timestamps"):
+        cloud.transcribe_segments(np.zeros(16_000, np.float32), base_url, "m", "k")
+    assert b"verbose_json" in received["body"]
+    assert b"timestamp_granularities[]" in received["body"]
+
+
+def test_timeout_grows_with_length():
+    assert cloud.timeout_for(np.zeros(16_000, np.float32)) == pytest.approx(60.1)
+    assert cloud.timeout_for(np.zeros(16_000 * 600, np.float32)) == pytest.approx(120)

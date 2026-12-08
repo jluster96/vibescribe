@@ -139,6 +139,7 @@ class Waveform(tk.Canvas):
         )
         self._bars = bars | 1  # odd, so one bar sits in the center
         self._history = levels.LevelHistory(levels.bar_count_per_side(self._bars))
+        self._others = levels.LevelHistory(levels.bar_count_per_side(self._bars))
         self._height = height
         self._idle_color = idle_color
         self._pill = pill
@@ -156,6 +157,12 @@ class Waveform(tk.Canvas):
         self._message = ""
         self._frame: tuple[list[float], list[str]] = ([0.0] * self._bars, [idle_color] * self._bars)
         self._colors = [theme.gradient_at(i / max(1, self._bars - 1)) for i in range(self._bars)]
+        center = self._bars // 2
+        self._call_colors = (
+            [theme.CALL_YOU] * center
+            + [theme.gradient_at(0.5)]
+            + [theme.CALL_OTHERS] * (self._bars - center - 1)
+        )
         # Set by the floating window to show frames itself (see overlay.py).
         self.on_render: Callable[[Image.Image], None] | None = None
         # Draws more onto each frame, such as the floating window's source button.
@@ -268,6 +275,18 @@ class Waveform(tk.Canvas):
             self._history.clear()
         self._history.push(level)
         self._draw(levels.recording_heights(self._history.values(), self._bars), self._colors)
+        self._set_timer(levels.format_elapsed(elapsed), TIMER_ACTIVE)
+
+    def show_call(self, you: float, others: float, elapsed: float) -> None:
+        """Both sides of a call: you on the left in blue, the others on the right in pink."""
+        if self._state != "call":
+            self._state = "call"
+            self._history.clear()
+            self._others.clear()
+        self._history.push(you)
+        self._others.push(others)
+        heights = levels.call_heights(self._history.values(), self._others.values(), self._bars)
+        self._draw(heights, self._call_colors)
         self._set_timer(levels.format_elapsed(elapsed), TIMER_ACTIVE)
 
     def show_processing(self, t: float) -> None:

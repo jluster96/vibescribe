@@ -106,7 +106,65 @@ def transcribe(
     language: str | None = None,
     prompt: str | None = None,
 ) -> str:
-    fields = {"model": model, "response_format": "json"}
+    data = _request(audio, base_url, model, api_key, language, prompt, "json")
+    text = data.get("text")
+    if not isinstance(text, str):
+        raise CloudError("The API response didn't include any text")
+    return text.strip()
+
+
+def transcribe_segments(
+    audio: np.ndarray,
+    base_url: str,
+    model: str,
+    api_key: str,
+    language: str | None = None,
+    prompt: str | None = None,
+) -> list[tuple[float, float, str]]:
+    """Timestamped segments ``(start, end, text)``, for call transcripts.
+
+    Asks for ``verbose_json``, which OpenAI and Groq support. An endpoint that
+    returns no segments raises a CloudError that says so, rather than giving a
+    transcript with every turn at 00:00:00.
+    """
+    extra = {"timestamp_granularities[]": "segment"}
+    data = _request(audio, base_url, model, api_key, language, prompt, "verbose_json", extra)
+    return parse_segments(data, model)
+
+
+def parse_segments(data: dict, model: str = "") -> list[tuple[float, float, str]]:
+    segments = data.get("segments")
+    if not isinstance(segments, list):
+        text = data.get("text")
+        if isinstance(text, str) and not text.strip():
+            return []  # nothing was said
+        name = f"The model {model!r}" if model else "This provider"
+        raise CloudError(
+            f"{name} didn't return timestamps, which call transcripts need. "
+            "Use whisper-1 (OpenAI) or Groq's Whisper models, or switch to Local in Settings."
+        )
+    out = []
+    for segment in segments:
+        try:
+            start, end = float(segment["start"]), float(segment["end"])
+            text = str(segment["text"])
+        except (KeyError, TypeError, ValueError):
+            raise CloudError("The API returned segments without timestamps") from None
+        out.append((start, end, text))
+    return out
+
+
+def _request(
+    audio: np.ndarray,
+    base_url: str,
+    model: str,
+    api_key: str,
+    language: str | None,
+    prompt: str | None,
+    response_format: str,
+    extra: dict[str, str] | None = None,
+) -> dict:
+    fields = {"model": model, "response_format": response_format, **(extra or {})}
     if language:
         fields["language"] = language
     if prompt:
@@ -125,7 +183,7 @@ def transcribe(
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=timeout_for(audio)) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise CloudError(_http_error_message(exc)) from exc
@@ -134,11 +192,14 @@ def transcribe(
         raise CloudError(f"Couldn't reach {host}: {exc.reason}") from exc
     except (TimeoutError, ValueError) as exc:
         raise CloudError(f"Transcription request failed: {exc}") from exc
-
-    text = data.get("text") if isinstance(data, dict) else None
-    if not isinstance(text, str):
+    if not isinstance(data, dict):
         raise CloudError("The API response didn't include any text")
-    return text.strip()
+    return data
+
+
+def timeout_for(audio: np.ndarray, rate: int = 16_000) -> float:
+    """Seconds to wait: a minute, plus more for long recordings such as calls."""
+    return TIMEOUT_SECONDS + audio.size / rate / 10
 
 
 def _http_error_message(exc: urllib.error.HTTPError) -> str:

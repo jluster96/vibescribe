@@ -94,6 +94,19 @@ def recording_heights(history: list[float], bars: int) -> list[float]:
     return heights
 
 
+def call_heights(you: list[float], others: list[float], bars: int) -> list[float]:
+    """A call's two sides in two lanes: you on the left, the others on the right.
+
+    Each side's newest level is next to the center and older ones move
+    outward, as in ``recording_heights``. The center bar shows the louder side.
+    """
+    left = recording_heights(you, bars)
+    right = recording_heights(others, bars)
+    center = bars // 2
+    heights = left[:center] + [max(left[center], right[center])] + right[center + 1 :]
+    return heights
+
+
 SWEEP_SECONDS = 1.4  # one pass of the transcribing highlight, left to right
 
 

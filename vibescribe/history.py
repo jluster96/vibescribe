@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 
 HISTORY_FILENAME = "history.jsonl"
 MAX_ENTRIES = 500
+# A dictation, or a call transcript with You / Others turns (see calls.py).
+KINDS = ("dictation", "call")
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,11 @@ class Entry:
     model: str = ""
     duration: float = 0.0  # seconds of audio
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    kind: str = "dictation"
+
+    @property
+    def is_call(self) -> bool:
+        return self.kind == "call"
 
     @classmethod
     def from_dict(cls, data: dict) -> Entry:
@@ -45,6 +52,8 @@ class Entry:
             model=str(data.get("model", "")),
             duration=float(data.get("duration", 0.0)),
             id=str(data.get("id") or uuid.uuid4().hex),
+            # Entries saved before calls existed have no kind: dictations.
+            kind=data.get("kind") if data.get("kind") in KINDS else "dictation",
         )
 
 
@@ -75,14 +84,42 @@ def day_label(timestamp: float, now: float | None = None) -> str:
     return label
 
 
+def format_duration(seconds: float) -> str:
+    """9s, 2m 5s, 1h 3m."""
+    total = round(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m {total % 60}s"
+    return f"{total // 3600}h {total % 3600 // 60}m"
+
+
 def describe(entry: Entry) -> str:
-    """The line above a transcription's text: time, length and model."""
+    """The line above a transcription's text: time, kind, length and model."""
     parts = [format_clock(entry.timestamp)]
+    if entry.is_call:
+        parts.append("Call")
     if entry.duration >= 1:
-        parts.append(f"{round(entry.duration)}s")
+        parts.append(format_duration(entry.duration))
     if entry.model:
         parts.append(f"{entry.model} model" if entry.engine == "local" else entry.model)
     return " · ".join(parts)
+
+
+# A call card shows this many lines of its transcript until it's expanded.
+CALL_PREVIEW_LINES = 6
+
+
+def call_preview(text: str, lines: int = CALL_PREVIEW_LINES) -> tuple[str, int]:
+    """The first ``lines`` lines of a call transcript, and how many more have text."""
+    all_lines = text.splitlines()
+    if len(all_lines) <= lines:
+        return text, 0
+    head = all_lines[:lines]
+    while head and not head[-1].strip():  # don't end the preview on a blank line
+        head.pop()
+    hidden = sum(1 for line in all_lines[len(head) :] if line.strip())
+    return "\n".join(head) + " …", hidden
 
 
 class History:

@@ -232,6 +232,14 @@ def resample(audio: np.ndarray, from_rate: int, to_rate: int = SAMPLE_RATE) -> n
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
+def mix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Two tracks played together, for listening back to a call."""
+    out = np.zeros(max(a.size, b.size), dtype=np.float32)
+    out[: a.size] += a
+    out[: b.size] += b
+    return np.clip(out, -1.0, 1.0)
+
+
 def to_int16(audio: np.ndarray) -> np.ndarray:
     """Float [-1, 1] to int16 without wrap-around on full-scale samples."""
     return (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
