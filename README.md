@@ -13,8 +13,8 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
 - **Accurate with your vocabulary.** Add names and jargon ("PostgreSQL, Kubernetes") so Whisper spells them right.
 - **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager or the macOS Keychain, never in a file.
-- **See that it's hearing you.** A live waveform and timer while you record, so a muted or wrong microphone shows up right away. When the window is minimized, a small floating waveform does the same: drag it wherever it's out of the way.
-- **History that sticks around.** Past transcriptions are kept between sessions, each with Copy and Delete. Turn saving off in Settings if you'd rather not keep them.
+- **See that it's hearing you.** A live waveform and timer while you record, so a muted or wrong microphone shows up right away. When the window is minimized, a small floating pill does the same, fades back while idle, and shows **✓ Inserted** once the text is in: drag it wherever it's out of the way.
+- **History that sticks around.** Past transcriptions are kept between sessions, grouped by day and searchable, each with Copy and Delete (with Undo). Turn saving off in Settings if you'd rather not keep them.
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
@@ -72,7 +72,9 @@ There's no menu bar icon on macOS. Use the Dock icon to bring the window back, *
 2. Click into any text field, **hold Right Ctrl** (**Right Option** on a Mac), speak, and release.
 3. The text is typed into the app you're in, and added to VibeScribe's history. With **auto-paste** off in Settings (⚙), it's copied to the clipboard instead.
 
-You can also use the **Record**, **Play** and **Transcribe** buttons in the window.
+You can also click the round **Record** button in the window, then click it again to stop. That transcription is copied to the clipboard rather than pasted, since VibeScribe has the focus. **Play** replays the last recording and **Transcribe again** (↻) runs it through the model once more. While a transcription is running, **Cancel** discards it.
+
+In the history list, Tab to a transcription and use ↑ and ↓ to move between them, **C** or Enter to copy, and Delete to remove one. Ctrl+Z (⌘Z) undoes a delete.
 
 Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
 
@@ -96,7 +98,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 ## Privacy and offline use
 
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
-- **History:** the text of each transcription (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear** to delete what's there.
+- **History:** the text of each transcription (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
 - **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 

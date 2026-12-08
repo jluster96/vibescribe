@@ -52,17 +52,37 @@ def default_path() -> Path:
     return app_data_dir() / HISTORY_FILENAME
 
 
-def format_time(timestamp: float, now: float | None = None) -> str:
-    """3:42 PM today, "Dec 7, 3:42 PM" on other days, with the year if it isn't this year."""
-    when = datetime.fromtimestamp(timestamp)
-    today = datetime.fromtimestamp(time.time() if now is None else now)
-    clock = when.strftime("%I:%M %p").lstrip("0")
-    if when.date() == today.date():
-        return clock
-    day = f"{when.strftime('%b')} {when.day}"
+def format_clock(timestamp: float) -> str:
+    """The time of day, like 3:42 PM."""
+    return datetime.fromtimestamp(timestamp).strftime("%I:%M %p").lstrip("0")
+
+
+def day_label(timestamp: float, now: float | None = None) -> str:
+    """The heading a transcription is grouped under: Today, Yesterday, or the date.
+
+    Other days read "Monday, Dec 7", with the year if it isn't this year.
+    """
+    when = datetime.fromtimestamp(timestamp).date()
+    today = datetime.fromtimestamp(time.time() if now is None else now).date()
+    days_ago = (today - when).days
+    if days_ago == 0:
+        return "Today"
+    if days_ago == 1:
+        return "Yesterday"
+    label = f"{when.strftime('%A')}, {when.strftime('%b')} {when.day}"
     if when.year != today.year:
-        day += f", {when.year}"
-    return f"{day}, {clock}"
+        label += f", {when.year}"
+    return label
+
+
+def describe(entry: Entry) -> str:
+    """The line above a transcription's text: time, length and model."""
+    parts = [format_clock(entry.timestamp)]
+    if entry.duration >= 1:
+        parts.append(f"{round(entry.duration)}s")
+    if entry.model:
+        parts.append(f"{entry.model} model" if entry.engine == "local" else entry.model)
+    return " · ".join(parts)
 
 
 class History:
@@ -114,6 +134,15 @@ class History:
         self.entries = [e for e in self.entries if e.id != entry_id]
         if len(self.entries) != before:
             self._rewrite()
+
+    def restore(self, entry: Entry) -> None:
+        """Put a deleted entry back where it was, for Undo."""
+        if any(e.id == entry.id for e in self.entries):
+            return
+        self.entries.append(entry)
+        self.entries.sort(key=lambda e: e.timestamp)
+        del self.entries[: max(0, len(self.entries) - self.max_entries)]
+        self._rewrite()
 
     def clear(self) -> None:
         self.entries = []

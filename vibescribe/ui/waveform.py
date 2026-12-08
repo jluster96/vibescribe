@@ -1,8 +1,9 @@
-"""Animated waveform: live mic level while recording, a ripple while transcribing.
+"""Animated waveform: live mic level while recording, an amber sweep while transcribing.
 
-Silence shows as a row of dots. The newest sound appears in the center and
-moves outward to both sides. The owner drives it by calling one of the
-``show_*`` methods every frame.
+Silence shows as a row of grey dots. While recording, the newest sound appears
+in the center and moves outward to both sides, in the blue-purple-pink
+gradient. While transcribing, low amber bars have a highlight sweeping across
+them. The owner drives it by calling one of the ``show_*`` methods every frame.
 
 Tk's canvas doesn't anti-alias on Windows, so each frame is drawn with Pillow
 at a higher resolution and scaled down, which gives smooth edges.
@@ -16,17 +17,11 @@ from collections.abc import Callable
 from PIL import Image, ImageDraw, ImageTk
 
 from vibescribe import levels
-from vibescribe.ui import theme
+from vibescribe.ui import icons, theme
 
-# Left-to-right gradient while recording, matching the VibeScribe title.
-GRADIENT = ((74, 158, 255), (255, 105, 180))
-IDLE_COLOR = "#5a5a5a"
 SUPERSAMPLE = 3
-
-
-def _blend(start: tuple[int, int, int], end: tuple[int, int, int], t: float) -> str:
-    r, g, b = (round(a + (z - a) * t) for a, z in zip(start, end, strict=True))
-    return f"#{r:02x}{g:02x}{b:02x}"
+TIMER_IDLE = "#6e6e6e"
+TIMER_ACTIVE = "#bdbdbd"
 
 
 def render(
@@ -38,31 +33,79 @@ def render(
     colors: list[str],
     background: str | None,
     pill: tuple[str, str] | None = None,
+    radius: float | None = None,
+    opacity: float = 1.0,
 ) -> Image.Image:
     """One anti-aliased frame as an RGBA image.
 
     ``xs`` and ``halves`` are each bar's center and half-height in pixels. With
     ``background`` None the image is transparent outside the ``pill`` (fill,
-    outline), if there is one.
+    outline), if there is one, whose corners have ``radius`` (default: fully
+    round ends). ``opacity`` scales the whole image's alpha.
     """
     s = SUPERSAMPLE
     w, h = width * s, height * s
-    fill = background if background is not None else (0, 0, 0, 0)
-    img = Image.new("RGBA", (w, h), fill)
+    img = Image.new("RGBA", (w, h), background if background is not None else (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     if pill is not None:
-        pill_fill, outline = pill
-        draw.rounded_rectangle(
-            [0, 0, w - 1, h - 1], radius=h / 2, fill=pill_fill, outline=outline, width=s
-        )
+        _draw_pill(draw, w, h, pill, radius)
     cy, r = h / 2, bar_width * s / 2
     for x, half, color in zip(xs, halves, colors, strict=True):
         # A bar of zero height is a round dot.
         draw.rounded_rectangle(
             [x * s - r, cy - half * s - r, x * s + r, cy + half * s + r], radius=r, fill=color
         )
-    # Scale with premultiplied alpha so transparent edges don't pick up a dark fringe.
-    return img.convert("RGBa").resize((width, height), Image.BOX).convert("RGBA")
+    out = icons.downsample(img, width, height) if s != 1 else img
+    return _fade(out, opacity)
+
+
+def render_message(
+    width: int,
+    height: int,
+    text: str,
+    font_size: int,
+    pill: tuple[str, str],
+    radius: float | None = None,
+    icon: Image.Image | None = None,
+) -> Image.Image:
+    """The pill with an icon and a short message, such as "✓ Inserted"."""
+    s = SUPERSAMPLE
+    img = Image.new("RGBA", (width * s, height * s), (0, 0, 0, 0))
+    _draw_pill(ImageDraw.Draw(img), width * s, height * s, pill, radius)
+    out = icons.downsample(img, width, height)
+    font = icons.load_font(font_size)
+    left, top, right, bottom = font.getbbox(text)
+    gap = round(font_size * 0.5) if icon is not None else 0
+    icon_w = icon.width if icon is not None else 0
+    x = (width - (icon_w + gap + right - left)) / 2
+    if icon is not None:
+        out.alpha_composite(icon, (round(x), (height - icon.height) // 2))
+    draw = ImageDraw.Draw(out)
+    draw.text(
+        (x + icon_w + gap - left, (height - (bottom - top)) / 2 - top),
+        text,
+        font=font,
+        fill=theme.TEXT,
+    )
+    return out
+
+
+def _draw_pill(
+    draw: ImageDraw.ImageDraw, w: int, h: int, pill: tuple[str, str], radius: float | None
+) -> None:
+    fill, outline = pill
+    r = h / 2 if radius is None else radius * SUPERSAMPLE
+    draw.rounded_rectangle(
+        [0, 0, w - 1, h - 1], radius=r, fill=fill, outline=outline, width=SUPERSAMPLE
+    )
+
+
+def _fade(img: Image.Image, opacity: float) -> Image.Image:
+    if opacity >= 1.0:
+        return img
+    alpha = img.getchannel("A").point(lambda a: round(a * opacity))
+    img.putalpha(alpha)
+    return img
 
 
 class Waveform(tk.Canvas):
@@ -76,8 +119,12 @@ class Waveform(tk.Canvas):
         timer_font: tuple | None = None,
         timer_width: int = 0,
         pad_x: int = 0,
-        idle_color: str = IDLE_COLOR,
+        idle_color: str = theme.IDLE,
         pill: tuple[str, str] | None = None,
+        radius: float | None = None,
+        idle_opacity: float = 1.0,
+        message_font_size: int = 13,
+        stretch: bool = False,
         cursor: str = "",
     ) -> None:
         super().__init__(
@@ -91,39 +138,65 @@ class Waveform(tk.Canvas):
         )
         self._bars = bars | 1  # odd, so one bar sits in the center
         self._history = levels.LevelHistory(levels.bar_count_per_side(self._bars))
-        self._width = width
         self._height = height
         self._idle_color = idle_color
         self._pill = pill
+        self._radius = radius
+        self._idle_opacity = idle_opacity
+        self._message_font_size = message_font_size
+        self._timer_width = timer_width
+        self._pad_x = pad_x
+        # Bars are blended toward this color to dim them.
+        self._under = pill[0] if pill is not None else bg
         # A pill is drawn on a transparent image; otherwise the image is opaque.
         self._background = None if pill is not None else bg
         self._state: str | None = None
+        self._message = ""
         self._frame: tuple[list[float], list[str]] = ([0.0] * self._bars, [idle_color] * self._bars)
+        self._colors = [theme.gradient_at(i / max(1, self._bars - 1)) for i in range(self._bars)]
         # Set by the floating window to show frames itself (see overlay.py).
         self.on_render: Callable[[Image.Image], None] | None = None
 
-        # Keep the bars centered even when a timer takes space on the right.
-        inset = max(timer_width, pad_x)
-        step = (width - 2 * inset) / self._bars
-        self._bar_width = max(2.0, step * 0.5)
-        self._xs = [inset + step / 2 + i * step for i in range(self._bars)]
-        self._max_half = height / 2 - self._bar_width / 2 - max(1, height // 8)
-
-        self._colors = [_blend(*GRADIENT, i / max(1, self._bars - 1)) for i in range(self._bars)]
-        self._photo = ImageTk.PhotoImage(Image.new("RGBA", (width, height)))
-        self.create_image(0, 0, image=self._photo, anchor="nw")
+        self._photo: ImageTk.PhotoImage | None = None
+        self._image = self.create_image(0, 0, anchor="nw")
         self._timer = None
         if timer_width:
             self._timer = self.create_text(
-                width - timer_width / 2,
-                height / 2,
-                text="",
-                fill=theme.TEXT_MUTED,
-                font=timer_font,
+                width, height / 2, text="0:00", fill=TIMER_IDLE, font=timer_font, anchor="e"
             )
+        self._resize(width)
         self.show_idle()
         # Frames aren't drawn while hidden, so catch up when shown.
         self.bind("<Map>", lambda _e: self.redraw(), add="+")
+        if stretch:
+            self.bind("<Configure>", self._on_configure, add="+")
+
+    @property
+    def state(self) -> str | None:
+        return self._state
+
+    @property
+    def opacity(self) -> float:
+        return self._idle_opacity if self._state == "idle" else 1.0
+
+    def _resize(self, width: int) -> None:
+        self._width = width
+        # The timer has a fixed slot on the right, so the bars don't move when it changes.
+        left = self._pad_x
+        right = width - self._pad_x - self._timer_width
+        step = max(1.0, (right - left) / self._bars)
+        self._bar_width = max(2.0, min(step * 0.45, self._height / 8))
+        self._xs = [left + step / 2 + i * step for i in range(self._bars)]
+        self._max_half = self._height / 2 - self._bar_width / 2 - max(1, self._height // 10)
+        self._photo = ImageTk.PhotoImage(Image.new("RGBA", (width, self._height)))
+        self.itemconfigure(self._image, image=self._photo)
+        if self._timer is not None:
+            self.coords(self._timer, width, self._height / 2)
+
+    def _on_configure(self, event: tk.Event) -> None:
+        if event.width != self._width and event.width > 20:
+            self._resize(event.width)
+            self.redraw()
 
     def _draw(self, heights: list[float], colors: list[str] | str) -> None:
         if isinstance(colors, str):
@@ -135,26 +208,41 @@ class Waveform(tk.Canvas):
         """Draw the current frame. Skipped while nothing is showing it."""
         if not self.winfo_viewable():
             return
-        heights, colors = self._frame
-        halves = [h * self._max_half for h in heights]
-        image = render(
-            self._width,
-            self._height,
-            self._xs,
-            halves,
-            self._bar_width,
-            colors,
-            self._background,
-            self._pill,
-        )
+        if self._state == "message" and self._pill is not None:
+            size = round(self._height * 0.42)
+            image = render_message(
+                self._width,
+                self._height,
+                self._message,
+                self._message_font_size,
+                self._pill,
+                self._radius,
+                icons.icon("check", size, theme.LINK),
+            )
+        else:
+            heights, colors = self._frame
+            image = render(
+                self._width,
+                self._height,
+                self._xs,
+                [h * self._max_half for h in heights],
+                self._bar_width,
+                colors,
+                self._background,
+                self._pill,
+                self._radius,
+                self.opacity,
+            )
         if self.on_render is not None:
             self.on_render(image)
-        else:
+        elif self._photo is not None:
             self._photo.paste(image)
 
-    def _set_timer(self, text: str) -> None:
+    def _set_timer(self, text: str | None, color: str) -> None:
         if self._timer is not None:
-            self.itemconfigure(self._timer, text=text)
+            if text is not None:
+                self.itemconfigure(self._timer, text=text)
+            self.itemconfigure(self._timer, fill=color)
 
     def show_idle(self) -> None:
         if self._state == "idle":
@@ -162,7 +250,7 @@ class Waveform(tk.Canvas):
         self._state = "idle"
         self._history.clear()
         self._draw([0.0] * self._bars, self._idle_color)
-        self._set_timer("")
+        self._set_timer("0:00", TIMER_IDLE)
 
     def show_recording(self, level: float, elapsed: float) -> None:
         if self._state != "recording":
@@ -170,9 +258,19 @@ class Waveform(tk.Canvas):
             self._history.clear()
         self._history.push(level)
         self._draw(levels.recording_heights(self._history.values(), self._bars), self._colors)
-        self._set_timer(levels.format_elapsed(elapsed))
+        self._set_timer(levels.format_elapsed(elapsed), TIMER_ACTIVE)
 
     def show_processing(self, t: float) -> None:
         self._state = "processing"
-        self._draw(levels.processing_heights(t, self._bars), theme.PROCESSING)
-        self._set_timer("")
+        heights, brightness = levels.processing_frame(t, self._bars)
+        colors = [theme.mix(self._under, theme.TRANSCRIBING, b) for b in brightness]
+        self._draw(heights, colors)
+        self._set_timer(None, TIMER_ACTIVE)  # keeps the recording's length
+
+    def show_message(self, text: str) -> None:
+        """A check mark and ``text`` in place of the bars. Only for a pill."""
+        if self._state == "message" and self._message == text:
+            return
+        self._state = "message"
+        self._message = text
+        self.redraw()

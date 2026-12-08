@@ -17,6 +17,8 @@ DRAG_THRESHOLD = 4
 # Fallback on Windows: this exact color is see-through, so the corners vanish.
 TRANSPARENT_KEY = "#010203"
 OPACITY = 0.94
+# While idle the pill fades back so it doesn't get in the way.
+IDLE_OPACITY = 0.45
 
 
 def _on_a_monitor(root: tk.Misc, x: int, y: int) -> bool:
@@ -38,9 +40,10 @@ def _on_a_monitor(root: tk.Misc, x: int, y: int) -> bool:
 class WaveOverlay:
     """Always-on-top pill with the live waveform.
 
-    Dots when idle, moving bars while recording, an amber ripple while
-    transcribing. Drag it anywhere; click to restore the main window;
-    right-click for a menu.
+    Faded grey dots when idle, gradient bars while recording, amber bars with
+    a sweeping highlight while transcribing, and "Inserted" for a moment after
+    the text is pasted: the same colors as the main window. Drag it anywhere;
+    click to restore the main window; right-click for a menu.
     """
 
     def __init__(
@@ -48,6 +51,8 @@ class WaveOverlay:
         root: tk.Tk,
         width: int,
         height: int,
+        radius: int,
+        font_size: int,
         position: tuple[int, int] | None,
         on_open: Callable[[], None],
         on_exit: Callable[[], None],
@@ -61,6 +66,7 @@ class WaveOverlay:
         self._on_moved = on_moved
         self._press: tuple[int, int, int, int] | None = None
         self._dragging = False
+        self._alpha: float | None = None
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -75,9 +81,12 @@ class WaveOverlay:
             height,
             bars=max(9, round(width / height * 4)),
             bg=background,
-            pad_x=height // 2,
-            idle_color=theme.ACCENT,
-            pill=(theme.BG, theme.BORDER),
+            pad_x=max(radius, height // 3),
+            idle_color="#8a8a8a",
+            pill=(theme.CARD, "#3a3a3a"),
+            radius=radius,
+            idle_opacity=IDLE_OPACITY,
+            message_font_size=font_size,
             cursor="hand2",
         )
         self.wave.pack()
@@ -142,6 +151,36 @@ class WaveOverlay:
             self.wave.configure(bg=TRANSPARENT_KEY)
         except tk.TclError:
             pass
+
+    # --- state ---------------------------------------------------------------
+
+    def show_idle(self) -> None:
+        self.wave.show_idle()
+        self._sync_alpha()
+
+    def show_recording(self, level: float, elapsed: float) -> None:
+        self.wave.show_recording(level, elapsed)
+        self._sync_alpha()
+
+    def show_processing(self, t: float) -> None:
+        self.wave.show_processing(t)
+        self._sync_alpha()
+
+    def show_inserted(self) -> None:
+        self.wave.show_message("Inserted")
+        self._sync_alpha()
+
+    def _sync_alpha(self) -> None:
+        """Without a layered window the frame's own alpha is ignored; fade the window instead."""
+        if self._layered is not None:
+            return
+        alpha = OPACITY * self.wave.opacity
+        if alpha != self._alpha:
+            self._alpha = alpha
+            try:
+                self.window.attributes("-alpha", alpha)
+            except tk.TclError:
+                pass
 
     # --- position ----------------------------------------------------------
 

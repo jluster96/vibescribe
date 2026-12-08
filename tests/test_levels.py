@@ -55,11 +55,21 @@ def test_recording_heights_taper_toward_the_edges():
     assert levels.recording_heights([0.0] * 11, bars) == [0.0] * bars
 
 
-def test_processing_heights_stay_in_range():
+def test_processing_frame_stays_in_range():
     for t in (0.0, 0.3, 1.7):
-        heights = levels.processing_heights(t, 15)
-        assert len(heights) == 15
+        heights, brightness = levels.processing_frame(t, 15)
+        assert len(heights) == len(brightness) == 15
         assert all(0.0 < h <= 1.0 for h in heights)
+        assert all(0.3 <= b <= 1.0 for b in brightness)
+
+
+def test_processing_highlight_sweeps_left_to_right():
+    def brightest(t: float) -> int:
+        _, brightness = levels.processing_frame(t, 31)
+        return brightness.index(max(brightness))
+
+    step = levels.SWEEP_SECONDS / 4
+    assert brightest(step) < brightest(2 * step) < brightest(3 * step)
 
 
 def test_recorder_reports_level_and_elapsed_without_a_device():

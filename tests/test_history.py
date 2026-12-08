@@ -2,7 +2,7 @@ import json
 import time
 from datetime import datetime
 
-from vibescribe.history import Entry, History, format_time
+from vibescribe.history import Entry, History, day_label, describe, format_clock
 
 
 def test_add_persists_between_sessions(tmp_path):
@@ -70,9 +70,36 @@ def test_unicode_round_trips(tmp_path):
     assert History(path).entries[0].text == "café, naïve, 日本語"
 
 
-def test_format_time():
+def test_restore_puts_a_deleted_entry_back_in_order(tmp_path):
+    path = tmp_path / "history.jsonl"
+    h = History(path)
+    a, b, c = Entry("a", timestamp=1.0), Entry("b", timestamp=2.0), Entry("c", timestamp=3.0)
+    for e in (a, b, c):
+        h.add(e)
+    h.delete(b.id)
+    h.restore(b)
+    h.restore(b)  # twice is harmless
+    assert [e.text for e in h.entries] == ["a", "b", "c"]
+    assert [e.text for e in History(path).entries] == ["a", "b", "c"]
+
+
+def test_format_clock():
+    assert format_clock(datetime(2026, 12, 8, 15, 42).timestamp()) == "3:42 PM"
+    assert format_clock(datetime(2026, 12, 8, 9, 5).timestamp()) == "9:05 AM"
+
+
+def test_day_label():
     now = datetime(2026, 12, 8, 18, 0).timestamp()
-    assert format_time(datetime(2026, 12, 8, 15, 42).timestamp(), now) == "3:42 PM"
-    assert format_time(datetime(2026, 12, 7, 9, 5).timestamp(), now) == "Dec 7, 9:05 AM"
-    assert format_time(datetime(2025, 3, 1, 12, 0).timestamp(), now) == "Mar 1, 2025, 12:00 PM"
-    assert format_time(time.time())  # defaults to now
+    assert day_label(datetime(2026, 12, 8, 0, 1).timestamp(), now) == "Today"
+    assert day_label(datetime(2026, 12, 7, 23, 59).timestamp(), now) == "Yesterday"
+    assert day_label(datetime(2026, 12, 1, 9, 0).timestamp(), now) == "Tuesday, Dec 1"
+    assert day_label(datetime(2025, 3, 1, 12, 0).timestamp(), now) == "Saturday, Mar 1, 2025"
+    assert day_label(time.time()) == "Today"  # defaults to now
+
+
+def test_describe():
+    when = datetime(2026, 12, 8, 14, 55).timestamp()
+    local = Entry("x", timestamp=when, engine="local", model="small", duration=9.6)
+    assert describe(local) == "2:55 PM · 10s · small model"
+    cloud = Entry("x", timestamp=when, engine="cloud", model="whisper-1", duration=0.4)
+    assert describe(cloud) == "2:55 PM · whisper-1"
