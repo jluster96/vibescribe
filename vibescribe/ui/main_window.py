@@ -660,12 +660,13 @@ class MainWindow:
     def stop_recording(self, transcribe: bool, paste: bool = True) -> None:
         if not self._recorder.is_recording:
             return
+        was_call, self._recording_call = self._recording_call, False
         try:
             clip = self._recorder.stop()
-            others = self._others.stop() if self._recording_call else None
         finally:
             self._recording_source = None
-            was_call, self._recording_call = self._recording_call, False
+            # Stopped even if the mic failed to, so it can't keep recording into the next call.
+            others = self._others.stop() if was_call else None
         if was_call:
             self._finish_call(clip, others, transcribe)
             return
@@ -707,10 +708,12 @@ class MainWindow:
 
     def cancel_recording(self) -> None:
         if self._recorder.is_recording:
-            self._recorder.stop()
-            if self._recording_call:
-                self._others.stop()
-                self._recording_call = False
+            was_call, self._recording_call = self._recording_call, False
+            try:
+                self._recorder.stop()
+            finally:
+                if was_call:
+                    self._others.stop()
             self._recording_source = None
             self._set_status("Ready")
             self._refresh_state()
