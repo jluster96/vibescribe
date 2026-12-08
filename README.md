@@ -11,9 +11,12 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **Push-to-talk anywhere.** Hold **Right Ctrl** (**Right Option** on a Mac) in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
 - **Private and offline.** Transcription runs on your CPU. After a model's one-time download, no internet connection is needed.
 - **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
-- **Accurate with your vocabulary.** Add names and jargon ("HundredX, Kubernetes") so Whisper spells them right.
+- **Accurate with your vocabulary.** Add names and jargon ("PostgreSQL, Kubernetes") so Whisper spells them right.
 - **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager or the macOS Keychain, never in a file.
-- **Stays out of the way.** System tray icon (the Dock on a Mac) and a small floating mic that turns pink while recording and amber while transcribing.
+- **See that it's hearing you.** A live waveform and timer while you record, so a muted or wrong microphone shows up right away. When the window is minimized, a small floating waveform does the same: drag it wherever it's out of the way.
+- **History that sticks around.** Past transcriptions are kept between sessions, each with Copy and Delete. Turn saving off in Settings if you'd rather not keep them.
+- **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
+- **Stays out of the way.** System tray icon (the Dock on a Mac).
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -67,7 +70,7 @@ There's no menu bar icon on macOS. Use the Dock icon to bring the window back, *
 
 1. Start VibeScribe. The first launch downloads the default `base` model (~145 MB); the status line shows progress.
 2. Click into any text field, **hold Right Ctrl** (**Right Option** on a Mac), speak, and release.
-3. The text appears in VibeScribe's history and on your clipboard. Turn on **auto-paste** in Settings (⚙) to have it typed for you.
+3. The text is typed into the app you're in, and added to VibeScribe's history. With **auto-paste** off in Settings (⚙), it's copied to the clipboard instead.
 
 You can also use the **Record**, **Play** and **Transcribe** buttons in the window.
 
@@ -86,13 +89,14 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
 | Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
-Settings, logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
+Settings, transcription history (`history.jsonl`), logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
 
 > If you run from source with the **Microsoft Store** version of Python, Windows silently redirects that folder to `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_…\LocalCache\Roaming\VibeScribe`. `uv run` avoids this by using its own Python; with pip, a Python from python.org does too.
 
 ## Privacy and offline use
 
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
+- **History:** the text of each transcription (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear** to delete what's there.
 - **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
@@ -115,12 +119,14 @@ Tk is only touched on the main thread. The hotkey listener, the transcription wo
 vibescribe/
   app.py            entry point: logging, DPI awareness, main loop
   audio.py          recording, playback, resampling
+  levels.py         mic loudness and waveform bar heights
+  history.py        transcription history (history.jsonl)
   transcriber.py    background worker, local model loading
   cloud.py          optional OpenAI-compatible API client
   hotkeys.py        push-to-talk state machine + pynput listener
   settings.py       settings dataclass, load/save, migration
   models.py         model and language choices
-  ui/               main window, settings dialog, overlay, theme
+  ui/               main window, settings dialog, floating waveform, history list, theme
 tests/              unit tests (no microphone or GPU needed)
 ```
 
@@ -147,10 +153,8 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 
 - A signed and notarized macOS app, and an Intel Mac build
 - Optional GPU acceleration (CUDA)
-- Live input-level meter and recording timer
-- Restore the previous clipboard contents after auto-paste
 - Close to tray instead of quitting
-- Searchable transcription history
+- Search the transcription history
 
 ## License
 

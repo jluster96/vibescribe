@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from vibescribe import levels
+
 log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16_000
@@ -111,6 +113,8 @@ class Recorder:
         self._chunks: list[np.ndarray] = []
         self._lock = threading.Lock()
         self._rate = SAMPLE_RATE
+        self._frames = 0
+        self._peak = 0.0  # loudest block since the level was last read
 
     @property
     def is_recording(self) -> bool:
@@ -120,7 +124,10 @@ class Recorder:
         if self._stream is not None:
             return
         sd = _sd()
-        self._chunks = []
+        with self._lock:
+            self._chunks = []
+            self._frames = 0
+            self._peak = 0.0
         try:
             self._rate = SAMPLE_RATE
             stream = self._open(sd, device, SAMPLE_RATE)
@@ -145,8 +152,24 @@ class Recorder:
     def _callback(self, indata, frames, time, status) -> None:  # noqa: ANN001
         if status:
             log.debug("Input stream status: %s", status)
+        block = indata[:, 0].copy()
+        loudness = levels.rms(block)
         with self._lock:
-            self._chunks.append(indata[:, 0].copy())
+            self._chunks.append(block)
+            self._frames += len(block)
+            self._peak = max(self._peak, loudness)
+
+    def take_level(self) -> float:
+        """Loudness (0..1) of the loudest block since the last call, then reset."""
+        with self._lock:
+            peak, self._peak = self._peak, 0.0
+        return levels.normalize(peak)
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds of audio recorded so far."""
+        with self._lock:
+            return self._frames / self._rate
 
     def stop(self) -> np.ndarray:
         """Stop and return everything recorded (mono float32, 16 kHz)."""

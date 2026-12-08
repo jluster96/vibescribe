@@ -80,6 +80,23 @@ class SettingsDialog:
             font=(app.font_family, 10),
         ).grid(row=row, column=0, columnspan=3, sticky="w", pady=4)
         row += 1
+        ToggleSwitch(
+            body,
+            "Put back what was on the clipboard after pasting",
+            value=s.restore_clipboard,
+            command=self._on_restore_clipboard,
+            font=(app.font_family, 10),
+        ).grid(row=row, column=0, columnspan=3, sticky="w", pady=4)
+        row += 1
+        self.history_switch = ToggleSwitch(
+            body,
+            "Keep transcription history on this computer",
+            value=s.save_history,
+            command=self._on_save_history,
+            font=(app.font_family, 10),
+        )
+        self.history_switch.grid(row=row, column=0, columnspan=3, sticky="w", pady=4)
+        row += 1
 
         self.hotkey_var = tk.StringVar(value=display_hotkey(s.hotkey))
         self.hotkey_button = ttk.Button(body, text="Change", command=self._toggle_capture)
@@ -143,7 +160,7 @@ class SettingsDialog:
         field("Custom words", vocab)
         ttk.Label(
             body,
-            text='Names or terms to spell correctly, e.g. "HundredX, Kubernetes"',
+            text='Names or terms to spell correctly, e.g. "PostgreSQL, Kubernetes"',
             style="Muted.TLabel",
         ).grid(row=row, column=1, columnspan=2, sticky="w")
         row += 1
@@ -291,6 +308,20 @@ class SettingsDialog:
 
     def _on_auto_paste(self, value: bool) -> None:
         self._update(auto_paste=value)
+
+    def _on_restore_clipboard(self, value: bool) -> None:
+        self._update(restore_clipboard=value)
+
+    def _on_save_history(self, value: bool) -> None:
+        self._update(save_history=value)
+        if not value and self.app.history.path.exists():
+            if messagebox.askyesno(
+                "VibeScribe",
+                "Also delete the history already saved on this computer?\n\n"
+                "This session's transcriptions stay in the list until you close VibeScribe.",
+                parent=self.win,
+            ):
+                self.app.history.delete_file()
 
     def _on_device(self) -> None:
         name = self.device_var.get()

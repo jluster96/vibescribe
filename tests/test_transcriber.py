@@ -37,12 +37,13 @@ def test_local_transcription_options():
     t = tr.Transcriber(on_status=lambda s: None)
     t._model = FakeModel()
     result = run(
-        t, tr.Request(audio=np.zeros(16_000, np.float32), language="auto", vocabulary=" HundredX ")
+        t,
+        tr.Request(audio=np.zeros(16_000, np.float32), language="auto", vocabulary=" PostgreSQL "),
     )
     assert result == {"text": "Hello there.", "err": None}
     kwargs = t._model.calls[0]
     assert kwargs["language"] is None
-    assert kwargs["initial_prompt"] == "HundredX"
+    assert kwargs["initial_prompt"] == "PostgreSQL"
     assert kwargs["vad_filter"] is True
     t.shutdown()
 

@@ -26,7 +26,7 @@ def test_round_trip(path):
         model="small",
         language="auto",
         device_name="USB Mic",
-        vocabulary="HundredX",
+        vocabulary="PostgreSQL",
     )
     store.save(s, path)
     assert store.load(path) == s
@@ -73,3 +73,17 @@ def test_new_file_wins_over_legacy(path, tmp_path):
     legacy = tmp_path / "settings.json"
     legacy.write_text(json.dumps({"model": "medium"}))
     assert store.load(path, legacy_paths=(legacy,)).model == "tiny"
+
+
+def test_new_options_default_and_validate(path):
+    s = store.load(path)
+    assert s.restore_clipboard is True
+    assert s.save_history is True
+    assert (s.overlay_x, s.overlay_y) == (None, None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"overlay_x": "12", "overlay_y": 40, "restore_clipboard": 0}))
+    s = store.load(path)
+    assert (s.overlay_x, s.overlay_y) == (None, None)  # both or neither
+    assert s.restore_clipboard is False
+    store.save(Settings(overlay_x=-1200, overlay_y=300), path)
+    assert (store.load(path).overlay_x, store.load(path).overlay_y) == (-1200, 300)

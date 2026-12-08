@@ -35,6 +35,13 @@ class Settings:
     engine: str = "local"
     cloud_base_url: str = DEFAULT_PROVIDER.base_url
     cloud_model: str = DEFAULT_PROVIDER.model
+    # Put back what was on the clipboard after auto-pasting a transcription.
+    restore_clipboard: bool = True
+    # Keep transcriptions in history.jsonl between sessions.
+    save_history: bool = True
+    # Where the floating waveform was dragged to; None means bottom center.
+    overlay_x: int | None = None
+    overlay_y: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict) -> Settings:
@@ -56,6 +63,10 @@ class Settings:
         if self.language not in LANGUAGES:
             self.language = defaults.language
         self.auto_paste = bool(self.auto_paste)
+        self.restore_clipboard = bool(self.restore_clipboard)
+        self.save_history = bool(self.save_history)
+        if not _is_int(self.overlay_x) or not _is_int(self.overlay_y):
+            self.overlay_x = self.overlay_y = None
         if self.device_name is not None and not isinstance(self.device_name, str):
             self.device_name = None
         if not isinstance(self.vocabulary, str):
@@ -66,6 +77,10 @@ class Settings:
             self.cloud_base_url = defaults.cloud_base_url
         if not isinstance(self.cloud_model, str) or not self.cloud_model.strip():
             self.cloud_model = defaults.cloud_model
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def default_path() -> Path:

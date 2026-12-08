@@ -14,6 +14,7 @@ import logging
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import asdict, replace
@@ -22,8 +23,9 @@ from tkinter import messagebox, ttk
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio
+from vibescribe import audio, levels
 from vibescribe import settings as settings_store
+from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
     HotkeyCapture,
     HotkeyError,
@@ -35,12 +37,19 @@ from vibescribe.paths import asset
 from vibescribe.settings import Settings
 from vibescribe.transcriber import Request, Transcriber
 from vibescribe.ui import theme
+from vibescribe.ui.history_view import HistoryView
 from vibescribe.ui.icons import gradient_text, mic_icon
-from vibescribe.ui.overlay import MicOverlay
+from vibescribe.ui.overlay import WaveOverlay
+from vibescribe.ui.waveform import Waveform
 
 log = logging.getLogger(__name__)
 
 POLL_MS = 30
+FRAME_MS = 40  # waveform animation, about 25 frames a second
+# How long the target app gets to read the clipboard before it's put back.
+CLIPBOARD_RESTORE_MS = 500
+# Warn if the mic has been silent this long into a recording.
+SILENT_MIC_SECONDS = 2.5
 
 
 class MainWindow:
@@ -60,6 +69,13 @@ class MainWindow:
         self._tray = None
         self._closing = False
         self._pending = 0  # transcriptions in flight
+        self._frame_job: str | None = None
+        self._heard_sound = False
+        self._warned_silent = False
+        self._restore_job: str | None = None
+        self._clipboard_to_restore: str | None = None
+        self._pasted_text: str | None = None
+        self.history = History(persist=settings.save_history)
         # macOS: hotkey and auto-paste need Accessibility permission. Asking
         # shows the system dialog the first time.
         self._needs_accessibility = not accessibility_trusted(prompt=True)
@@ -70,7 +86,18 @@ class MainWindow:
         self.set_window_icon(root)
         self._build()
 
-        self.overlay = MicOverlay(root, self._px(56), on_open=self.show_window, on_exit=self.quit)
+        overlay_position = None
+        if settings.overlay_x is not None and settings.overlay_y is not None:
+            overlay_position = (settings.overlay_x, settings.overlay_y)
+        self.overlay = WaveOverlay(
+            root,
+            self._px(168),
+            self._px(40),
+            overlay_position,
+            on_open=self.show_window,
+            on_exit=self.quit,
+            on_moved=self._on_overlay_moved,
+        )
         root.bind("<Unmap>", self._on_unmap)
         root.bind("<Map>", self._on_map)
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -149,8 +176,17 @@ class MainWindow:
 
         self.status_var = tk.StringVar(value="Starting…")
         ttk.Label(main, textvariable=self.status_var, style="Status.TLabel", anchor="center").pack(
-            fill="x", pady=(0, self._px(12))
+            fill="x", pady=(0, self._px(4))
         )
+        self.wave = Waveform(
+            main,
+            self._px(380),
+            self._px(52),
+            bars=41,
+            timer_font=(f, 10),
+            timer_width=self._px(44),
+        )
+        self.wave.pack(pady=(0, self._px(10)))
 
         buttons = ttk.Frame(main)
         buttons.pack(pady=(0, self._px(16)))
@@ -181,27 +217,18 @@ class MainWindow:
         output.columnconfigure(0, weight=1)
         output.rowconfigure(1, weight=1)
         ttk.Label(output, text="Transcriptions").grid(row=0, column=0, sticky="w")
-        ttk.Button(output, text="Clear", command=self._clear_text).grid(
-            row=0, column=1, columnspan=2, sticky="e", pady=(0, self._px(6))
+        ttk.Button(output, text="Clear", command=self._clear_history).grid(
+            row=0, column=1, sticky="e", pady=(0, self._px(6))
         )
-        self.text = tk.Text(
+        self.history_view = HistoryView(
             output,
-            wrap="word",
-            font=(f, 11),
-            relief="flat",
-            bd=0,
-            bg=theme.SURFACE,
-            fg=theme.TEXT,
-            insertbackground=theme.TEXT,
-            selectbackground=theme.ACCENT,
-            highlightthickness=0,
-            padx=self._px(12),
-            pady=self._px(10),
+            f,
+            self._px,
+            on_copy=self._copy_entry,
+            on_delete=self._delete_entry,
         )
-        self.text.grid(row=1, column=0, columnspan=2, sticky="nsew")
-        scrollbar = ttk.Scrollbar(output, orient="vertical", command=self.text.yview)
-        scrollbar.grid(row=1, column=2, sticky="ns")
-        self.text.configure(yscrollcommand=scrollbar.set)
+        self.history_view.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        self.history_view.set_entries(self.history.entries)
 
     def _update_hint(self) -> None:
         if self._needs_accessibility:
@@ -223,15 +250,76 @@ class MainWindow:
             state = "processing"
         else:
             state = "idle"
-        self.overlay.set_state(state)
+        self._start_animation()
         if self._tray is not None:
             try:
                 self._tray.icon = mic_icon(64, theme.STATE_COLORS[state])
             except Exception:
                 log.debug("Could not update tray icon", exc_info=True)
 
-    def _clear_text(self) -> None:
-        self.text.delete("1.0", "end")
+    # --- waveform --------------------------------------------------------
+
+    def _start_animation(self) -> None:
+        if self._frame_job is None and not self._closing:
+            self._frame_job = self.root.after(0, self._animate)
+
+    def _animate(self) -> None:
+        """One frame for both waveforms. Stops itself once the app is idle."""
+        self._frame_job = None
+        waves = (self.wave, self.overlay.wave)
+        if self._recorder.is_recording:
+            level = self._recorder.take_level()
+            elapsed = self._recorder.elapsed
+            for wave in waves:
+                wave.show_recording(level, elapsed)
+            self._check_silent_mic(level, elapsed)
+        elif self._pending > 0:
+            t = time.monotonic()
+            for wave in waves:
+                wave.show_processing(t)
+        else:
+            for wave in waves:
+                wave.show_idle()
+            return
+        self._frame_job = self.root.after(FRAME_MS, self._animate)
+
+    def _check_silent_mic(self, level: float, elapsed: float) -> None:
+        """Point at the mic setting when nothing is coming through."""
+        if level > levels.SILENCE:
+            self._heard_sound = True
+            if self._warned_silent:
+                self._warned_silent = False
+                self._set_status("Recording…")
+        elif not self._heard_sound and not self._warned_silent and elapsed > SILENT_MIC_SECONDS:
+            self._warned_silent = True
+            self._set_status("Can't hear anything. Check the microphone in Settings.")
+
+    # --- history ---------------------------------------------------------
+
+    def _copy_entry(self, entry: Entry) -> None:
+        self._cancel_clipboard_restore()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(entry.text)
+        self._set_status("Copied to clipboard")
+
+    def _delete_entry(self, entry: Entry) -> None:
+        self.history.delete(entry.id)
+        self.history_view.remove(entry.id)
+
+    def _clear_history(self) -> None:
+        count = len(self.history.entries)
+        if count == 0:
+            return
+        noun = "transcription" if count == 1 else "transcriptions"
+        if not messagebox.askyesno(
+            "VibeScribe",
+            f"Delete all {count} {noun}? This can't be undone.",
+            icon="warning",
+            parent=self.root,
+        ):
+            return
+        self.history.clear()
+        self.history_view.clear()
 
     # --- recording -------------------------------------------------------
 
@@ -256,6 +344,8 @@ class MainWindow:
             )
             return
         self._recording_source = source
+        self._heard_sound = False
+        self._warned_silent = False
         self.record_button.configure(text="Stop", style="Recording.TButton")
         self._set_status("Recording…")
         self._refresh_state()
@@ -327,14 +417,20 @@ class MainWindow:
             cloud_base_url=s.cloud_base_url,
             cloud_model=s.cloud_model,
         )
+        model = s.cloud_model if s.engine == "cloud" else (self.transcriber.model_name or s.model)
+        meta = {
+            "engine": s.engine,
+            "model": model,
+            "duration": audio.duration_seconds(self._last_audio),
+        }
         self._pending += 1
         self._refresh_state()
         self.transcribe_button.configure(state="disabled")
         self.transcriber.transcribe(
-            request, lambda text, err: self.post(lambda: self._on_transcribed(text, err))
+            request, lambda text, err: self.post(lambda: self._on_transcribed(text, err, meta))
         )
 
-    def _on_transcribed(self, text: str | None, error: str | None) -> None:
+    def _on_transcribed(self, text: str | None, error: str | None, meta: dict) -> None:
         self._pending -= 1
         self._refresh_state()
         self.transcribe_button.configure(state="normal")
@@ -345,18 +441,22 @@ class MainWindow:
         if not text:
             self._set_status("No speech detected")
             return
-        self.text.insert("end", text + "\n\n")
-        self.text.see("end")
+        entry = Entry(text=text, **meta)
+        self.history.add(entry)
+        self.history_view.add(entry)
+
+        s = self.settings
+        previous = self._clipboard_before_paste() if s.auto_paste and s.restore_clipboard else None
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.root.update()  # hand the clipboard to the OS before pasting
-        if self.settings.auto_paste:
-            self.root.after(50, self._paste)
+        if s.auto_paste:
+            self.root.after(50, lambda: self._paste(text, previous))
             self._set_status("Pasted")
         else:
             self._set_status("Copied to clipboard (auto-paste is off in Settings)")
 
-    def _paste(self) -> None:
+    def _paste(self, text: str, restore: str | None = None) -> None:
         try:
             from pynput.keyboard import Controller, Key
 
@@ -366,6 +466,49 @@ class MainWindow:
         except Exception:
             log.exception("Auto-paste failed")
             self._set_status("Copied to clipboard (auto-paste failed)")
+            return  # leave the text on the clipboard so it can be pasted by hand
+        if restore is not None:
+            self._clipboard_to_restore = restore
+            self._pasted_text = text
+            self._restore_job = self.root.after(CLIPBOARD_RESTORE_MS, self._restore_clipboard)
+
+    # --- clipboard -------------------------------------------------------
+
+    def _clipboard_before_paste(self) -> str | None:
+        """The user's clipboard text, or None if it's empty or not text."""
+        if self._restore_job is not None:
+            # A paste a moment ago hasn't put the user's clipboard back yet;
+            # what's on it now is that transcription, not theirs.
+            self.root.after_cancel(self._restore_job)
+            self._restore_job = None
+            return self._clipboard_to_restore
+        try:
+            return self.root.clipboard_get()
+        except tk.TclError:  # empty, or an image or files, which Tk can't read
+            return None
+
+    def _restore_clipboard(self) -> None:
+        self._restore_job = None
+        previous, self._clipboard_to_restore = self._clipboard_to_restore, None
+        pasted, self._pasted_text = self._pasted_text, None
+        if previous is None:
+            return
+        try:
+            current = self.root.clipboard_get()
+        except tk.TclError:
+            current = None
+        if current != pasted:
+            return  # the user copied something else in the meantime; keep it
+        self.root.clipboard_clear()
+        self.root.clipboard_append(previous)
+        self.root.update()
+
+    def _cancel_clipboard_restore(self) -> None:
+        if self._restore_job is not None:
+            self.root.after_cancel(self._restore_job)
+            self._restore_job = None
+            self._clipboard_to_restore = None
+            self._pasted_text = None
 
     # --- settings --------------------------------------------------------
 
@@ -401,6 +544,12 @@ class MainWindow:
             self.transcriber.load_model(new.model)
         elif not local_now and old.engine == "local":
             self._set_status("Ready (cloud)")
+        if new.save_history != old.save_history:
+            self.history.set_persist(new.save_history)
+
+    def _on_overlay_moved(self, position: tuple[int, int] | None) -> None:
+        x, y = position if position is not None else (None, None)
+        self.update_settings(overlay_x=x, overlay_y=y)
 
     def begin_hotkey_capture(
         self, on_update: Callable[[str], None], on_done: Callable[[str | None], None]
@@ -481,7 +630,13 @@ class MainWindow:
     def quit(self) -> None:
         if self._closing:
             return
+        if self._restore_job is not None:
+            self.root.after_cancel(self._restore_job)
+            # Now rather than after the delay: Tk can't do it once it has exited.
+            self._restore_clipboard()
         self._closing = True
+        if self._frame_job is not None:
+            self.root.after_cancel(self._frame_job)
         if self._recorder.is_recording:
             try:
                 self._recorder.stop()
