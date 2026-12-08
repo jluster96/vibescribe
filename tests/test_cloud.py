@@ -111,8 +111,12 @@ def test_missing_segments_give_a_clear_error():
         cloud.parse_segments({"text": "words but no timestamps"}, "gpt-4o-transcribe")
     with pytest.raises(cloud.CloudError, match="without timestamps"):
         cloud.parse_segments({"segments": [{"text": "no times"}]})
+    # Words with an empty segment list can't be placed in time either.
+    with pytest.raises(cloud.CloudError, match="didn't return timestamps"):
+        cloud.parse_segments({"text": "words", "segments": []})
     # Silence comes back as empty text and no segments: not an error.
     assert cloud.parse_segments({"text": ""}) == []
+    assert cloud.parse_segments({"text": " ", "segments": []}) == []
 
 
 def test_verbose_json_against_a_server(server):

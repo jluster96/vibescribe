@@ -134,9 +134,11 @@ def transcribe_segments(
 
 def parse_segments(data: dict, model: str = "") -> list[tuple[float, float, str]]:
     segments = data.get("segments")
-    if not isinstance(segments, list):
-        text = data.get("text")
-        if isinstance(text, str) and not text.strip():
+    text = data.get("text")
+    said_something = isinstance(text, str) and bool(text.strip())
+    # No segments is fine only for silence; words without segments can't be placed in time.
+    if not isinstance(segments, list) or (not segments and said_something):
+        if not said_something and not segments:
             return []  # nothing was said
         name = f"The model {model!r}" if model else "This provider"
         raise CloudError(
