@@ -14,6 +14,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       label: ${{ github.ref_name }}
+      test: true
 
   publish:
     needs: build

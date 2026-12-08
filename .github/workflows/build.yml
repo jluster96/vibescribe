@@ -1,7 +1,8 @@
 name: Build
 
 # Builds the Windows and macOS apps, checks that each one starts, and uploads
-# each as a zip artifact. CI calls this on every push, Release on version tags.
+# each as a zip artifact. CI calls this (see ci.yml for when), Release on
+# version tags.
 on:
   workflow_call:
     inputs:
@@ -9,6 +10,10 @@ on:
         description: Version part of the zip names, e.g. v0.3.0
         type: string
         required: true
+      test:
+        description: Run the tests before building. CI runs them in its own jobs.
+        type: boolean
+        default: false
 
 jobs:
   windows:
@@ -18,6 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pytest
+        if: inputs.test
       - run: uv run pyinstaller --noconfirm VibeScribe.spec
       - name: Check the build contains its assets
         shell: pwsh
@@ -47,6 +53,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pytest
+        if: inputs.test
       - run: uv run pyinstaller --noconfirm VibeScribe.spec
       - name: Check the build contains its assets
         run: |

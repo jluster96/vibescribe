@@ -1,15 +1,75 @@
 name: CI
 
-# Pull requests (including ones from forks) and main after merging. Each commit
-# gets one run. Start it by hand from the Actions tab for a branch with no PR.
+# Pull requests (including ones from forks) and main after merging. Start it by
+# hand from the Actions tab for a branch with no PR; that runs every job.
+#
+# To keep runs (and the macOS queue) short:
+# - Changes that only touch docs skip every job except the two quick ones.
+# - A new push to a pull request cancels that PR's run still in progress.
+# - Pull requests run lint and the tests on all three OSes. The app builds run
+#   only when packaging files change, and test-pip only when dependencies do.
+# - After merging, main runs lint, the Linux tests and the app builds: the PR
+#   already ran the full tests on the merged code, and building after every
+#   merge catches anything that breaks only the packaged app.
+#
+# The workflow itself always runs (no paths-ignore), and "CI passed" always
+# reports, so it can be the one required status check for merging into main.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Decides which jobs this run needs.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      deps: ${{ steps.filter.outputs.deps }}
+      packaging: ${{ steps.filter.outputs.packaging }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          all() {
+            printf 'code=true\ndeps=true\npackaging=true\n' >> "$GITHUB_OUTPUT"
+            cat "$GITHUB_OUTPUT"; exit 0
+          }
+          case "$EVENT" in
+            # A pull_request run checks out the PR merged into its base, so
+            # the merge commit's first parent is the base.
+            pull_request) files=$(git diff --name-only HEAD^1 HEAD) ;;
+            push)
+              if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ] \
+                || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then all; fi
+              files=$(git diff --name-only "$BEFORE" HEAD) ;;
+            *) all ;;
+          esac
+          echo "Changed files:"; echo "$files"
+          match() { echo "$files" | grep -qE "$1" && echo true || echo false; }
+          workflows='^\.github/workflows/(ci|build)\.yml$'
+          # "code" is anything that isn't docs.
+          code=$(echo "$files" | grep -vE '\.md$|^LICENSE$|^\.github/ISSUE_TEMPLATE/' | grep -q . && echo true || echo false)
+          {
+            echo "code=$code"
+            echo "deps=$(match "^(requirements\.txt|pyproject\.toml)$|$workflows")"
+            echo "packaging=$(match "^(VibeScribe\.spec|pyproject\.toml|uv\.lock|scripts/smoke_test\.py|vibescribe/__init__\.py|vibescribe/assets/.*)$|$workflows")"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -19,10 +79,13 @@ jobs:
       - run: uv run ruff format --check .
 
   test-uv:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Linux only after merging; the PR already ran all three.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -30,8 +93,11 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -v
 
-  # The project must also install and run with plain pip, no uv.
+  # The project must also install and run with plain pip, no uv. That only
+  # breaks when the dependency lists change.
   test-pip:
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -51,10 +117,30 @@ jobs:
         run: python -c "import tkinter, pynput.keyboard, pystray, HIServices; print(tkinter.TkVersion)"
       - run: python -m pytest -v
 
-  # Build both apps and check they start. Artifacts are named "dev"; real
-  # version names come from the Release workflow.
+  # Build both apps and check they start: on main after merging, when run by
+  # hand, and on pull requests that change packaging files. Artifacts are named
+  # "dev"; real version names come from the Release workflow.
   build:
-    needs: [test-uv]
+    needs: [changes, test-uv]
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true')
     uses: ./.github/workflows/build.yml
     with:
       label: dev
+
+  # One check that sums up the run, for branch protection. Skipped jobs count
+  # as passed; a failed or cancelled one fails this.
+  ci-passed:
+    name: CI passed
+    needs: [changes, lint, test-uv, test-pip, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac
