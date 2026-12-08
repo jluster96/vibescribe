@@ -22,7 +22,8 @@ from vibescribe.ui.widgets import ToggleSwitch
 if TYPE_CHECKING:
     from vibescribe.ui.main_window import MainWindow
 
-SYSTEM_DEFAULT_DEVICE = "Default microphone"
+DEFAULT_MICROPHONE = "Default microphone"
+DEFAULT_SPEAKERS = "Default speakers"
 CUSTOM_PROVIDER = "Custom"
 
 
@@ -112,17 +113,46 @@ class SettingsDialog:
         ).grid(row=row, column=1, columnspan=2, sticky="w")
         row += 1
 
-        self.device_var = tk.StringVar()
-        device_names = [SYSTEM_DEFAULT_DEVICE] + [d.label for d in app.input_devices()]
-        current = s.device_name if s.device_name in device_names else SYSTEM_DEFAULT_DEVICE
-        self.device_var.set(current)
-        device_box = ttk.Combobox(
-            body, textvariable=self.device_var, values=device_names, state="readonly", width=36
+        def device_row(
+            label: str, default: str, names: list[str], saved: str | None, on_change
+        ) -> tk.StringVar:
+            var = tk.StringVar(value=saved if saved in names else default)
+            box = ttk.Combobox(
+                body, textvariable=var, values=[default, *names], state="readonly", width=36
+            )
+            box.bind("<<ComboboxSelected>>", lambda _e: on_change())
+            field(label, box)
+            # Device names can be long: use the full width, like Provider.
+            box.grid_configure(columnspan=2)
+            return var
+
+        self.mic_var = device_row(
+            "Microphone",
+            DEFAULT_MICROPHONE,
+            [d.name for d in app.microphones()],
+            s.mic_device_name,
+            self._on_microphone,
         )
-        device_box.bind("<<ComboboxSelected>>", lambda _e: self._on_device())
-        field("Audio source", device_box)
-        # Device names can be long: use the full width, like Provider.
-        device_box.grid_configure(columnspan=2)
+        if app.speakers_supported:
+            self.speaker_var = device_row(
+                "Speaker",
+                DEFAULT_SPEAKERS,
+                [d.name for d in app.speakers()],
+                s.speaker_device_name,
+                self._on_speaker,
+            )
+            ttk.Label(
+                body,
+                text=(
+                    "Default speakers follows the output Windows is using when a recording "
+                    "starts. Switch between Microphone and Speaker in the main window or on "
+                    "the floating pill."
+                ),
+                style="Muted.TLabel",
+                wraplength=380,
+                justify="left",
+            ).grid(row=row, column=1, columnspan=2, sticky="w")
+            row += 1
 
         data_dir = visible_app_data_dir()
         ttk.Label(body, text=str(data_dir), style="Muted.TLabel", wraplength=300).grid(
@@ -248,7 +278,7 @@ class SettingsDialog:
             label_font = tkfont.Font(font=ttk.Style().lookup("TLabel", "font"))
         except tk.TclError:
             pass
-        labels = ("Push-to-talk key", "Custom words", "API base URL", "Audio source")
+        labels = ("Push-to-talk key", "Custom words", "API base URL", "Microphone")
         label_width = max(label_font.measure(t) for t in labels) + 16
         for grid in (body, self.local_frame, self.cloud_frame):
             grid.columnconfigure(0, minsize=label_width)
@@ -325,9 +355,13 @@ class SettingsDialog:
             ):
                 self.app.history.delete_file()
 
-    def _on_device(self) -> None:
-        name = self.device_var.get()
-        self._update(device_name=None if name == SYSTEM_DEFAULT_DEVICE else name)
+    def _on_microphone(self) -> None:
+        name = self.mic_var.get()
+        self._update(mic_device_name=None if name == DEFAULT_MICROPHONE else name)
+
+    def _on_speaker(self) -> None:
+        name = self.speaker_var.get()
+        self._update(speaker_device_name=None if name == DEFAULT_SPEAKERS else name)
 
     def _on_engine(self) -> None:
         self._show_engine_options()

@@ -41,7 +41,15 @@ from vibescribe.ui.history_view import HistoryView
 from vibescribe.ui.icons import gradient_text, mic_icon
 from vibescribe.ui.overlay import WaveOverlay
 from vibescribe.ui.waveform import Waveform
-from vibescribe.ui.widgets import IconButton, MicButton, Pill, PillButton, RoundedPanel, Toast
+from vibescribe.ui.widgets import (
+    IconButton,
+    MicButton,
+    Pill,
+    PillButton,
+    RoundedPanel,
+    SegmentedControl,
+    Toast,
+)
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +61,7 @@ CLIPBOARD_RESTORE_MS = 500
 SILENT_MIC_SECONDS = 2.5
 # How long the overlay shows "Inserted" after a paste.
 INSERTED_SECONDS = 1.0
+SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker"}
 
 
 class MainWindow:
@@ -87,6 +96,9 @@ class MainWindow:
         # shows the system dialog the first time.
         self._needs_accessibility = not accessibility_trusted(prompt=True)
         self._hotkey_ok = True
+        # Speakers can be recorded on Windows only (until #25 brings macOS).
+        self._speakers = audio.speakers_supported()
+        self._shown_source: str | None = None  # what the tray menu last showed
 
         root.title("VibeScribe")
         root.geometry(f"{self._px(760)}x{self._px(560)}")
@@ -99,7 +111,7 @@ class MainWindow:
             overlay_position = (settings.overlay_x, settings.overlay_y)
         self.overlay = WaveOverlay(
             root,
-            self._px(168),
+            self._px(204 if self._speakers else 168),
             self._px(40),
             self._px(theme.RADIUS),
             self._px(13),
@@ -107,6 +119,9 @@ class MainWindow:
             on_open=self.show_window,
             on_exit=self.quit,
             on_moved=self._on_overlay_moved,
+            on_toggle_source=self.toggle_source if self._speakers else None,
+            source_tooltip=self._overlay_source_tip,
+            tooltip_font=self.fonts.small,
         )
         root.bind("<Unmap>", self._on_unmap)
         root.bind("<Map>", self._on_map)
@@ -196,6 +211,20 @@ class MainWindow:
             tooltip_font=fonts.small,
             radius=radius,
         ).pack(side="right")
+        self.source_switch: SegmentedControl | None = None
+        if self._speakers:
+            self.source_switch = SegmentedControl(
+                title,
+                [("mic", "mic", "Mic"), ("speaker", "speaker", "Speaker")],
+                self.source,
+                self.set_source,
+                px,
+                bg=theme.BG,
+                font_size=px(13),
+                tooltip=self._source_tip,
+                tooltip_font=fonts.small,
+            )
+            self.source_switch.pack(side="right", padx=(0, px(8)))
 
         # One panel with the controls, status, waveform and timer.
         panel = RoundedPanel(
@@ -334,7 +363,8 @@ class MainWindow:
             bottom_edge=px(1),
         )
         self._keycap.pack(side="left", padx=px(6))
-        tk.Label(hint, text="to dictate", **label).pack(side="left")
+        self._hint_action = tk.Label(hint, text="to dictate", **label)
+        self._hint_action.pack(side="left")
         return hint
 
     def _update_hint(self) -> None:
@@ -359,8 +389,18 @@ class MainWindow:
 
     def _refresh_state(self) -> None:
         state = self._state()
-        self.mic_button.set_state(state)
         idle = state == "idle"
+        source = self.source
+        self.mic_button.set_state(state)
+        self.mic_button.set_glyph(source)
+        self._hint_action.configure(
+            text="to transcribe what plays" if source == "speaker" else "to dictate"
+        )
+        if self.source_switch is not None:
+            self.source_switch.set_value(source)
+            self.source_switch.set_enabled(idle)
+        if self._speakers:
+            self.overlay.set_source(source, locked=not idle)
         has_audio = self._last_audio is not None
         self.play_button.set_enabled(idle and has_audio)
         self.transcribe_button.set_enabled(idle and has_audio)
@@ -384,12 +424,56 @@ class MainWindow:
         if self._tray is not None:
             try:
                 self._tray.icon = mic_icon(64, theme.STATE_COLORS[state])
+                if source != self._shown_source:
+                    self._shown_source = source
+                    self._tray.update_menu()
             except Exception:
                 log.debug("Could not update tray icon", exc_info=True)
 
     def _undo(self) -> None:
         if self.toast.can_undo:
             self.toast.undo()
+
+    # --- source ----------------------------------------------------------
+
+    @property
+    def source(self) -> str:
+        """What the next recording listens to: "mic", or "speaker" where supported."""
+        return self.settings.source if self._speakers else "mic"
+
+    def set_source(self, source: str) -> None:
+        """Switch source for the next recording. Ignored while recording or transcribing."""
+        if source == self.source or self._state() != "idle":
+            return
+        if source == "speaker" and not self._speakers:
+            return
+        self.update_settings(source=source)
+        self._refresh_state()
+
+    def toggle_source(self) -> None:
+        self.set_source("mic" if self.source == "speaker" else "speaker")
+
+    def _device_name(self, source: str) -> str:
+        """The device a recording from ``source`` would use now, for tooltips."""
+        try:
+            if source == "speaker":
+                return audio.resolve_speaker(self.settings.speaker_device_name).name
+            mic = audio.resolve_microphone(self.settings.mic_device_name)
+            return mic.name if mic is not None else audio.default_microphone_name() or "Default"
+        except Exception:
+            log.debug("Could not look up the %s device", source, exc_info=True)
+            return "not available"
+
+    def _source_tip(self, source: str) -> str:
+        return f"{SOURCE_NAMES[source]}: {self._device_name(source)}"
+
+    def _overlay_source_tip(self) -> str:
+        source = self.source
+        now = f"Now: {self._device_name(source)}"
+        if self._state() != "idle":
+            return f"{SOURCE_NAMES[source]} (can't switch while busy)\n{now}"
+        other = "speaker" if source == "mic" else "mic"
+        return f"Click to switch to {SOURCE_NAMES[other].lower()}\n{now}"
 
     # --- waveform --------------------------------------------------------
 
@@ -427,11 +511,11 @@ class MainWindow:
             self._heard_sound = True
             if self._warned_silent:
                 self._warned_silent = False
-                self._set_status("Recording")
+                self._set_status(self._recording_status())
         elif not self._heard_sound and not self._warned_silent and elapsed > SILENT_MIC_SECONDS:
             self._warned_silent = True
             if self._recorder.is_loopback:
-                self._set_status("Nothing is playing on the audio source.")
+                self._set_status("Nothing is playing on the speakers.")
             else:
                 self._set_status("Can't hear anything. Check the microphone in Settings.")
 
@@ -482,14 +566,17 @@ class MainWindow:
             return
         if self._player.is_playing:
             self._player.stop()
+        speaker = self.source == "speaker"
         try:
-            device = audio.resolve_device(self.settings.device_name)
+            if speaker:
+                # Looked up now, so "Default speakers" follows what Windows plays to.
+                device = audio.resolve_speaker(self.settings.speaker_device_name)
+            else:
+                device = audio.resolve_microphone(self.settings.mic_device_name)
             self._recorder.start(device)
         except Exception as exc:
             log.exception("Could not start recording")
-            self._set_status(
-                "System audio error" if self._recorder.is_loopback else "Microphone error"
-            )
+            self._set_status("Speaker error" if speaker else "Microphone error")
             messagebox.showerror(
                 "VibeScribe", f"Couldn't start recording:\n{exc}", parent=self.root
             )
@@ -498,8 +585,11 @@ class MainWindow:
         self._heard_sound = False
         self._warned_silent = False
         self._inserted_until = 0.0
-        self._set_status("Recording")
+        self._set_status(self._recording_status())
         self._refresh_state()
+
+    def _recording_status(self) -> str:
+        return "Recording system audio" if self._recorder.is_loopback else "Recording"
 
     def stop_recording(self, transcribe: bool, paste: bool = True) -> None:
         if not self._recorder.is_recording:
@@ -512,7 +602,7 @@ class MainWindow:
             # Don't send silence to Whisper: it tends to invent text for it.
             self._set_status("Ready")
             self._refresh_state()
-            self.toast.show("Nothing was playing on the audio source.")
+            self.toast.show("Nothing was playing on the speakers.")
             return
         if audio.is_too_short(clip):
             self._set_status("Ready")
@@ -699,12 +789,23 @@ class MainWindow:
 
     # --- settings --------------------------------------------------------
 
-    def input_devices(self) -> list[audio.InputDevice]:
+    def microphones(self) -> list[audio.InputDevice]:
         try:
-            return audio.list_input_devices()
+            return audio.list_microphones()
         except Exception:
-            log.exception("Could not list audio devices")
+            log.exception("Could not list microphones")
             return []
+
+    def speakers(self) -> list[audio.InputDevice]:
+        try:
+            return audio.list_loopback_devices()
+        except Exception:
+            log.exception("Could not list speakers")
+            return []
+
+    @property
+    def speakers_supported(self) -> bool:
+        return self._speakers
 
     def open_settings(self) -> None:
         from vibescribe.ui.settings_dialog import SettingsDialog
@@ -806,11 +907,26 @@ class MainWindow:
         except Exception:
             log.exception("System tray unavailable")
             return
-        menu = pystray.Menu(
-            pystray.MenuItem("Show VibeScribe", lambda: self.post(self.show_window), default=True),
+        items = [
+            pystray.MenuItem("Show VibeScribe", lambda: self.post(self.show_window), default=True)
+        ]
+        if self._speakers:
+
+            def source_item(source: str) -> pystray.MenuItem:
+                return pystray.MenuItem(
+                    SOURCE_NAMES[source],
+                    lambda: self.post(lambda: self.set_source(source)),
+                    checked=lambda _item: self.source == source,
+                    radio=True,
+                )
+
+            listen = pystray.Menu(source_item("mic"), source_item("speaker"))
+            items.append(pystray.MenuItem("Listen to", listen))
+        items += [
             pystray.MenuItem("Settings", lambda: self.post(self.open_settings)),
             pystray.MenuItem("Exit", lambda: self.post(self.quit)),
-        )
+        ]
+        menu = pystray.Menu(*items)
         self._tray = pystray.Icon("VibeScribe", mic_icon(64, theme.ACCENT), "VibeScribe", menu)
         threading.Thread(target=self._tray.run, name="tray", daemon=True).start()
 

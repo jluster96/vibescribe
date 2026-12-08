@@ -7,8 +7,11 @@ import sys
 import tkinter as tk
 from collections.abc import Callable
 
-from vibescribe.ui import theme
+from PIL import Image, ImageDraw
+
+from vibescribe.ui import icons, theme
 from vibescribe.ui.waveform import Waveform
+from vibescribe.ui.widgets import Tooltip
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +47,10 @@ class WaveOverlay:
     a sweeping highlight while transcribing, and "Inserted" for a moment after
     the text is pasted: the same colors as the main window. Drag it anywhere;
     click to restore the main window; right-click for a menu.
+
+    With ``on_toggle_source``, a round button on the left shows the source
+    (microphone or speaker) and a click on it switches to the other. It's
+    drawn into the pill's frames, since the layered window shows only those.
     """
 
     def __init__(
@@ -57,6 +64,9 @@ class WaveOverlay:
         on_open: Callable[[], None],
         on_exit: Callable[[], None],
         on_moved: Callable[[tuple[int, int] | None], None],
+        on_toggle_source: Callable[[], None] | None = None,
+        source_tooltip: Callable[[], str] | None = None,
+        tooltip_font: tuple = ("TkDefaultFont", 9),
     ) -> None:
         self._root = root
         self._width = width
@@ -67,6 +77,23 @@ class WaveOverlay:
         self._press: tuple[int, int, int, int] | None = None
         self._dragging = False
         self._alpha: float | None = None
+        self._on_toggle_source = on_toggle_source
+        self._source = "mic"
+        self._locked = False  # while recording or transcribing
+        self._over_button = False
+        self._press_on_button = False
+        # The source button: a circle at the left end, then a divider.
+        self._button: tuple[int, int, int] | None = None  # x, y, diameter
+        pad_left = None
+        if on_toggle_source is not None:
+            d = round(height * 0.7)
+            x, gap = round(height * 0.15), round(height * 0.2)
+            self._button = (x, (height - d) // 2, d)
+            self._divider = x + d + gap
+            pad_left = self._divider + max(1, round(height * 0.1))
+        self._button_images: dict[tuple[str, str], Image.Image] = {}
+        pad_x = max(radius, height // 3)
+        bar_room = width - (pad_left if pad_left is not None else pad_x) + pad_x
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -79,9 +106,10 @@ class WaveOverlay:
             self.window,
             width,
             height,
-            bars=max(9, round(width / height * 4)),
+            bars=max(9, round(bar_room / height * 4)),
             bg=background,
-            pad_x=max(radius, height // 3),
+            pad_x=pad_x,
+            pad_left=pad_left,
             idle_color="#8a8a8a",
             pill=(theme.CARD, "#3a3a3a"),
             radius=radius,
@@ -97,6 +125,13 @@ class WaveOverlay:
         self.wave.bind("<ButtonPress-1>", self._on_press)
         self.wave.bind("<B1-Motion>", self._on_drag)
         self.wave.bind("<ButtonRelease-1>", self._on_release)
+        self.wave.bind("<Enter>", self._on_enter)
+        self.wave.bind("<Leave>", lambda _e: self._set_hover(False))
+        self._tooltip = None
+        if self._button is not None:
+            self.wave.decorate = self._draw_button
+            self.wave.bind("<Motion>", self._on_motion)
+            self._tooltip = Tooltip(self.wave, source_tooltip or "", tooltip_font, bind=False)
 
         menu = tk.Menu(self.window, tearoff=0)
         menu.add_command(label="Open VibeScribe", command=on_open)
@@ -182,6 +217,86 @@ class WaveOverlay:
             except tk.TclError:
                 pass
 
+    # --- source button -----------------------------------------------------
+
+    def set_source(self, source: str, locked: bool) -> None:
+        """Show ``source`` ("mic" or "speaker") on the button; ``locked`` while busy."""
+        if (source, locked) == (self._source, self._locked):
+            return
+        self._source, self._locked = source, locked
+        self.wave.redraw()
+
+    def _in_button(self, x: int, y: int) -> bool:
+        if self._button is None:
+            return False
+        bx, by, d = self._button
+        # A little wider than the circle, up to the divider, so it's easy to hit.
+        return 0 <= x < self._divider and by - 2 <= y < by + d + 2
+
+    def _set_hover(self, hover: bool) -> None:
+        if not hover:
+            self._set_over_button(False)
+        if hover != self.wave.highlight:
+            # Fully visible under the pointer, so the button can be found.
+            self.wave.highlight = hover
+            self.wave.redraw()
+            self._sync_alpha()
+
+    def _on_enter(self, event: tk.Event) -> None:
+        self._set_hover(True)
+        self._on_motion(event)  # a pointer that arrives and stops sends no <Motion>
+
+    def _on_motion(self, event: tk.Event) -> None:
+        if self._press is None:
+            self._set_over_button(self._in_button(event.x, event.y))
+
+    def _set_over_button(self, over: bool) -> None:
+        if over == self._over_button:
+            return
+        self._over_button = over
+        if self._tooltip is not None and self._button is not None:
+            if over:
+                bx, _by, d = self._button
+                self._tooltip.schedule(bx, d)
+            else:
+                self._tooltip.hide()
+        self.wave.redraw()
+
+    def _draw_button(self, frame: Image.Image) -> None:
+        if self._button is None:
+            return
+        bx, by, d = self._button
+        look = "locked" if self._locked else "hover" if self._over_button else "idle"
+        key = (self._source, look)
+        image = self._button_images.get(key)
+        if image is None:
+            image = self._button_images[key] = self._render_button(d, self._source, look)
+        frame.alpha_composite(image, (bx, by))
+        h = frame.height
+        line = ImageDraw.Draw(frame)
+        line.line(
+            [(self._divider, round(h * 0.25)), (self._divider, round(h * 0.75) - 1)],
+            fill="#333333",
+            width=1,
+        )
+
+    @staticmethod
+    def _render_button(d: int, source: str, look: str) -> Image.Image:
+        s = icons.SUPERSAMPLE
+        big = Image.new("RGBA", (d * s, d * s), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(big)
+        fill = {"idle": "#303030", "hover": "#3a3a3a", "locked": "#2a2a2a"}[look]
+        ring = theme.LINK if look == "hover" else None
+        draw.ellipse([0, 0, d * s - 1, d * s - 1], fill=ring or fill)
+        if ring:
+            draw.ellipse([s, s, d * s - 1 - s, d * s - 1 - s], fill=fill)
+        out = icons.downsample(big, d, d)
+        size = round(d * 0.5)
+        color = theme.TEXT_FAINT if look == "locked" else theme.TEXT
+        offset = (d - size) // 2
+        out.alpha_composite(icons.icon(source, size, color), (offset, offset))
+        return out
+
     # --- position ----------------------------------------------------------
 
     def _default_position(self) -> tuple[int, int]:
@@ -209,6 +324,9 @@ class WaveOverlay:
     def _on_press(self, event: tk.Event) -> None:
         self._press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
         self._dragging = False
+        self._press_on_button = self._in_button(event.x, event.y)
+        if self._tooltip is not None:
+            self._tooltip.hide()
 
     def _on_drag(self, event: tk.Event) -> None:
         if self._press is None:
@@ -228,6 +346,10 @@ class WaveOverlay:
             self._dragging = False
             self._position = (self.window.winfo_x(), self.window.winfo_y())
             self._on_moved(self._position)
+        elif self._press_on_button:
+            # A press on the source button that didn't move far enough to drag.
+            if not self._locked and self._on_toggle_source is not None:
+                self._on_toggle_source()
         else:
             self._on_open()
 
@@ -239,6 +361,8 @@ class WaveOverlay:
         self.window.lift()
 
     def hide(self) -> None:
+        if self._tooltip is not None:
+            self._tooltip.hide()
         self.window.withdraw()
 
     def destroy(self) -> None:
