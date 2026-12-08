@@ -222,3 +222,48 @@ def test_loopback_gaps_are_filled_with_silence(monkeypatch):
     assert clip[: SAMPLE_RATE // 20].min() > 0.4
     assert np.abs(clip[int(0.3 * SAMPLE_RATE) : int(1.0 * SAMPLE_RATE)]).max() == 0
     assert clip[int(1.12 * SAMPLE_RATE) : int(1.18 * SAMPLE_RATE)].min() > 0.4
+
+
+def test_number_duplicates():
+    names = ["Headphones", "Speakers", "Headphones", "Headphones"]
+    assert audio.number_duplicates(names) == [
+        "Headphones",
+        "Speakers",
+        "Headphones (2)",
+        "Headphones (3)",
+    ]
+
+
+class TwinOutputs(FakePyAudio):
+    loopbacks = [
+        {
+            "index": 20,
+            "name": "Headphones [Loopback]",
+            "maxInputChannels": 2,
+            "defaultSampleRate": 48000.0,
+        },
+        {
+            "index": 21,
+            "name": "Headphones [Loopback]",
+            "maxInputChannels": 2,
+            "defaultSampleRate": 44100.0,
+        },
+    ]
+    opened = None
+
+    def get_loopback_device_info_generator(self):
+        yield from self.loopbacks
+
+    def open(self, **kwargs):
+        TwinOutputs.opened = kwargs
+        return self
+
+
+def test_outputs_with_the_same_name_stay_apart(monkeypatch):
+    fake = TwinOutputs()
+    monkeypatch.setattr(audio, "_pyaudio", lambda: fake)
+    labels = [d.label for d in audio.list_loopback_devices()]
+    assert labels == ["System audio: Headphones", "System audio: Headphones (2)"]
+    stream = audio._LoopbackStream("Headphones (2)", lambda block: None)
+    assert TwinOutputs.opened["input_device_index"] == 21
+    assert stream.rate == 44100

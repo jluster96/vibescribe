@@ -104,6 +104,27 @@ def loopback_name(raw: str) -> str:
     return raw
 
 
+def number_duplicates(names: list[str]) -> list[str]:
+    """Tell apart devices with the same name: "Headphones", "Headphones (2)"...
+
+    Names are saved rather than PortAudio indexes, which change between runs,
+    so a repeated name needs a stable suffix to pick the right device again.
+    """
+    seen: dict[str, int] = {}
+    out = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        out.append(name if seen[name] == 1 else f"{name} ({seen[name]})")
+    return out
+
+
+def _named_loopbacks(pa) -> list[tuple[str, dict]]:  # noqa: ANN001
+    """Loopback devices with their display names, duplicates numbered."""
+    infos = _loopback_infos(pa)
+    names = number_duplicates([loopback_name(i["name"]) for i in infos])
+    return list(zip(names, infos, strict=True))
+
+
 def _loopback_infos(pa) -> list[dict]:  # noqa: ANN001
     """PyAudioWPatch's loopback devices, each once (its generator can repeat one)."""
     seen: set[int] = set()
@@ -123,8 +144,8 @@ def list_loopback_devices() -> list[InputDevice]:
     pa = pyaudio.PyAudio()
     try:
         return [
-            InputDevice(index=info["index"], name=loopback_name(info["name"]), loopback=True)
-            for info in _loopback_infos(pa)
+            InputDevice(index=info["index"], name=name, loopback=True)
+            for name, info in _named_loopbacks(pa)
         ]
     finally:
         pa.terminate()
@@ -213,9 +234,7 @@ class _LoopbackStream:
         self._pyaudio = pyaudio
         self._pa = pyaudio.PyAudio()
         try:
-            info = next(
-                (i for i in _loopback_infos(self._pa) if loopback_name(i["name"]) == name), None
-            )
+            info = next((i for n, i in _named_loopbacks(self._pa) if n == name), None)
             if info is None:
                 raise RuntimeError(f"Output device {name!r} is no longer available")
             self.channels = max(1, int(info["maxInputChannels"]))
