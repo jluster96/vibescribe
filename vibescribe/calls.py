@@ -180,19 +180,19 @@ def filter_bleed(
 ) -> list[Segment]:
     """Your segments without the ones that are the other side heard through speakers.
 
-    A mic segment is dropped when it overlaps a louder system-audio segment
-    whose words cover at least ``threshold`` of its own. Words are compared
-    against everything the other side said around it, since the two tracks
-    split sentences differently. ``threshold`` above 1 turns this off.
+    A mic segment is dropped when the louder system-audio segments it overlaps
+    cover at least ``threshold`` of its words. Words are compared against all
+    of those together, since the two tracks split sentences differently.
+    ``threshold`` above 1 turns this off.
     """
     if threshold > 1:
         return list(you)
     kept = []
     for segment in you:
-        near = [o for o in others if _overlaps(segment, o)]
-        louder = any(o.level > segment.level for o in near)
-        heard = " ".join(o.text for o in near)
-        if near and louder and word_overlap(segment.text, heard) >= threshold:
+        # Only louder ones: a quieter overlapping segment can't be what the mic heard.
+        louder = [o for o in others if _overlaps(segment, o) and o.level > segment.level]
+        heard = " ".join(o.text for o in louder)
+        if louder and word_overlap(segment.text, heard) >= threshold:
             continue
         kept.append(segment)
     return kept

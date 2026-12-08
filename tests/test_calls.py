@@ -217,3 +217,13 @@ def test_chunks_cover_everything_and_cut_in_a_pause():
     assert all(a == prev_b for (_, prev_b), (a, _) in zip(bounds, bounds[1:], strict=False))
     assert all(b - a <= 100 * rate for a, b in bounds)
     assert 95 * rate <= bounds[0][1] <= 96 * rate
+
+
+def test_bleed_only_counts_louder_overlapping_segments():
+    # The matching words are in a quieter segment; the louder one says something else.
+    others = [
+        seg(0, 3, "Let's review the budget.", level=0.01),
+        seg(1, 4, "Unrelated words entirely here", level=0.5),
+    ]
+    you = [seg(0.5, 3, "Let's review the budget.", level=0.1)]
+    assert filter_bleed(you, others) == you
