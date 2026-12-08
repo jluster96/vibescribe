@@ -1,14 +1,19 @@
-"""Microphone recording and playback.
+"""Recording (from a microphone or, on Windows, system audio) and playback.
 
 Audio is kept in memory as mono float32 at 16 kHz, the format Whisper
 expects, so nothing is written to disk and no ffmpeg is needed.
+
+System audio is recorded with WASAPI loopback through PyAudioWPatch, because
+the PortAudio build that ships with sounddevice doesn't offer loopback devices.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+import sys
 import threading
+import time
 import wave
 from dataclasses import dataclass
 
@@ -21,11 +26,26 @@ log = logging.getLogger(__name__)
 SAMPLE_RATE = 16_000
 MIN_DURATION_SECONDS = 0.3
 
+# Shown before an output device's name in Settings, and saved with it. In
+# front, so it stays visible when a long name is cut off.
+LOOPBACK_PREFIX = "System audio: "
+# PyAudioWPatch's name for a loopback device is the output's name plus this.
+_PYAUDIO_LOOPBACK_TAG = " [Loopback]"
+# Loopback delivers nothing while nothing plays. A gap longer than this
+# between buffers is filled with silence, so the clip keeps real time.
+GAP_TOLERANCE_SECONDS = 0.1
+
 
 @dataclass(frozen=True)
 class InputDevice:
     index: int
     name: str
+    loopback: bool = False  # records what an output device plays
+
+    @property
+    def label(self) -> str:
+        """Name shown in Settings and saved in ``Settings.device_name``."""
+        return LOOPBACK_PREFIX + self.name if self.loopback else self.name
 
 
 def _sd():
@@ -36,13 +56,20 @@ def _sd():
     return sounddevice
 
 
-def list_input_devices() -> list[InputDevice]:
-    """Input devices on the default host API.
+def list_input_devices(include_loopback: bool = True) -> list[InputDevice]:
+    """Microphones on the default host API, then system audio sources.
 
     Windows lists every microphone several times (MME, DirectSound, WASAPI,
     WDM-KS). Showing only the default host API avoids duplicates and uses
     one that resamples to 16 kHz for us.
     """
+    devices = _microphones()
+    if include_loopback:
+        devices += list_loopback_devices()
+    return devices
+
+
+def _microphones() -> list[InputDevice]:
     sd = _sd()
     try:
         default_hostapi = sd.query_devices(kind="input")["hostapi"]
@@ -58,15 +85,103 @@ def list_input_devices() -> list[InputDevice]:
     return devices
 
 
-def resolve_device(name: str | None) -> int | None:
-    """PortAudio index for a saved device name, or None for the system default."""
-    if not name:
+def _pyaudio():
+    """PyAudioWPatch, or None where it isn't available (anything but Windows)."""
+    if sys.platform != "win32":
         return None
-    for device in list_input_devices():
-        if device.name == name:
-            return device.index
-    log.warning("Saved input device %r not found; using the system default", name)
+    try:
+        import pyaudiowpatch
+    except ImportError:
+        log.warning("PyAudioWPatch is missing; system audio sources are unavailable")
+        return None
+    return pyaudiowpatch
+
+
+def loopback_name(raw: str) -> str:
+    """The output device's own name, from PyAudioWPatch's loopback device name."""
+    if raw.endswith(_PYAUDIO_LOOPBACK_TAG):
+        return raw[: -len(_PYAUDIO_LOOPBACK_TAG)]
+    return raw
+
+
+def number_duplicates(names: list[str]) -> list[str]:
+    """Tell apart devices with the same name: "Headphones", "Headphones (2)"...
+
+    Names are saved rather than PortAudio indexes, which change between runs,
+    so a repeated name needs a stable suffix to pick the right device again.
+    """
+    seen: dict[str, int] = {}
+    out = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        out.append(name if seen[name] == 1 else f"{name} ({seen[name]})")
+    return out
+
+
+def _named_loopbacks(pa) -> list[tuple[str, dict]]:  # noqa: ANN001
+    """Loopback devices with their display names, duplicates numbered."""
+    infos = _loopback_infos(pa)
+    names = number_duplicates([loopback_name(i["name"]) for i in infos])
+    return list(zip(names, infos, strict=True))
+
+
+def _loopback_infos(pa) -> list[dict]:  # noqa: ANN001
+    """PyAudioWPatch's loopback devices, each once (its generator can repeat one)."""
+    seen: set[int] = set()
+    infos = []
+    for info in pa.get_loopback_device_info_generator():
+        if info["index"] not in seen:
+            seen.add(info["index"])
+            infos.append(info)
+    return infos
+
+
+def list_loopback_devices() -> list[InputDevice]:
+    """Output devices whose sound can be recorded. Empty outside Windows."""
+    pyaudio = _pyaudio()
+    if pyaudio is None:
+        return []
+    pa = pyaudio.PyAudio()
+    try:
+        return [
+            InputDevice(index=info["index"], name=name, loopback=True)
+            for name, info in _named_loopbacks(pa)
+        ]
+    finally:
+        pa.terminate()
+
+
+def resolve_device(label: str | None) -> InputDevice | None:
+    """The device saved in settings (by its label), or None for the default mic."""
+    if not label:
+        return None
+    for device in list_input_devices(include_loopback=label.startswith(LOOPBACK_PREFIX)):
+        if device.label == label:
+            return device
+    log.warning("Saved audio source %r not found; using the default microphone", label)
     return None
+
+
+def downmix(interleaved: np.ndarray, channels: int) -> np.ndarray:
+    """Average interleaved multi-channel samples into mono float32."""
+    if channels <= 1:
+        return interleaved.astype(np.float32, copy=False)
+    usable = interleaved.size - interleaved.size % channels
+    frames = interleaved[:usable].reshape(-1, channels)
+    return frames.mean(axis=1, dtype=np.float32)
+
+
+def silence_gap(
+    wall_seconds: float, frames: int, rate: int, tolerance: float = GAP_TOLERANCE_SECONDS
+) -> int:
+    """Frames of silence to insert so ``frames`` catches up with the wall clock.
+
+    WASAPI loopback sends no buffers while nothing is playing, so the frames
+    received fall behind the time that has passed. Small shortfalls are just
+    buffering and are left alone.
+    """
+    missing = int(wall_seconds * rate) - frames
+    return missing if missing > tolerance * rate else 0
 
 
 def resample(audio: np.ndarray, from_rate: int, to_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -105,8 +220,64 @@ def is_too_short(audio: np.ndarray, rate: int = SAMPLE_RATE) -> bool:
     return duration_seconds(audio, rate) < MIN_DURATION_SECONDS
 
 
+class _LoopbackStream:
+    """WASAPI loopback capture of an output device, at its native format.
+
+    Has the ``start``/``stop``/``close`` of a sounddevice stream, and hands the
+    callback mono float32 blocks.
+    """
+
+    def __init__(self, name: str, callback) -> None:  # noqa: ANN001
+        pyaudio = _pyaudio()
+        if pyaudio is None:
+            raise RuntimeError("System audio recording isn't available on this computer")
+        self._pyaudio = pyaudio
+        self._pa = pyaudio.PyAudio()
+        try:
+            info = next((i for n, i in _named_loopbacks(self._pa) if n == name), None)
+            if info is None:
+                raise RuntimeError(f"Output device {name!r} is no longer available")
+            self.channels = max(1, int(info["maxInputChannels"]))
+            self.rate = int(info["defaultSampleRate"])
+            self._callback = callback
+            self._stream = self._pa.open(
+                format=pyaudio.paFloat32,
+                channels=self.channels,
+                rate=self.rate,
+                input=True,
+                input_device_index=info["index"],
+                frames_per_buffer=1024,
+                stream_callback=self._on_data,
+                start=False,
+            )
+        except Exception:
+            self._pa.terminate()
+            raise
+
+    def _on_data(self, in_data, frame_count, time_info, status):  # noqa: ANN001
+        if status:
+            log.debug("Loopback stream status: %s", status)
+        try:
+            self._callback(downmix(np.frombuffer(in_data, dtype=np.float32), self.channels))
+        except Exception:
+            log.exception("Loopback callback failed")
+        return (None, self._pyaudio.paContinue)
+
+    def start(self) -> None:
+        self._stream.start_stream()
+
+    def stop(self) -> None:
+        self._stream.stop_stream()
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        finally:
+            self._pa.terminate()
+
+
 class Recorder:
-    """Records from a microphone until ``stop()`` returns the audio."""
+    """Records from a microphone or system audio until ``stop()`` returns the audio."""
 
     def __init__(self) -> None:
         self._stream = None
@@ -115,28 +286,51 @@ class Recorder:
         self._rate = SAMPLE_RATE
         self._frames = 0
         self._peak = 0.0  # loudest block since the level was last read
+        self._loopback = False
+        self._started_at = 0.0
+        self._received = 0  # frames that came from the device, not gap filling
+        # After stop(): True if a system audio source played nothing at all.
+        self.nothing_played = False
 
     @property
     def is_recording(self) -> bool:
         return self._stream is not None
 
-    def start(self, device: int | None = None) -> None:
+    @property
+    def is_loopback(self) -> bool:
+        """Whether the current (or last) recording is of system audio."""
+        return self._loopback
+
+    def start(self, device: InputDevice | None = None) -> None:
         if self._stream is not None:
             return
-        sd = _sd()
         with self._lock:
             self._chunks = []
             self._frames = 0
+            self._received = 0
             self._peak = 0.0
+            self._started_at = time.monotonic()
+        self.nothing_played = False
+        self._loopback = bool(device and device.loopback)
+        if self._loopback:
+            stream = _LoopbackStream(device.name, self._add_loopback_block)
+            self._rate = stream.rate
+            with self._lock:
+                self._started_at = time.monotonic()
+            stream.start()
+            self._stream = stream
+            return
+        sd = _sd()
+        index = device.index if device is not None else None
         try:
             self._rate = SAMPLE_RATE
-            stream = self._open(sd, device, SAMPLE_RATE)
+            stream = self._open(sd, index, SAMPLE_RATE)
         except sd.PortAudioError:
             # Some devices/host APIs refuse 16 kHz; record natively and resample.
-            native = int(sd.query_devices(device, "input")["default_samplerate"])
+            native = int(sd.query_devices(index, "input")["default_samplerate"])
             log.info("Device rejected %d Hz; recording at %d Hz", SAMPLE_RATE, native)
             self._rate = native
-            stream = self._open(sd, device, native)
+            stream = self._open(sd, index, native)
         stream.start()
         self._stream = stream
 
@@ -152,12 +346,29 @@ class Recorder:
     def _callback(self, indata, frames, time, status) -> None:  # noqa: ANN001
         if status:
             log.debug("Input stream status: %s", status)
-        block = indata[:, 0].copy()
+        self._add_block(indata[:, 0].copy())
+
+    def _add_block(self, block: np.ndarray) -> None:
         loudness = levels.rms(block)
         with self._lock:
             self._chunks.append(block)
             self._frames += len(block)
+            self._received += len(block)
             self._peak = max(self._peak, loudness)
+
+    def _add_loopback_block(self, block: np.ndarray) -> None:
+        # The block ends now, so it began len(block) frames ago.
+        with self._lock:
+            wall = time.monotonic() - self._started_at - len(block) / self._rate
+            self._pad_silence(wall)
+        self._add_block(block)
+
+    def _pad_silence(self, wall_seconds: float) -> None:
+        """Fill a loopback gap up to ``wall_seconds``. Call with the lock held."""
+        gap = silence_gap(wall_seconds, self._frames, self._rate)
+        if gap:
+            self._chunks.append(np.zeros(gap, dtype=np.float32))
+            self._frames += gap
 
     def take_level(self) -> float:
         """Loudness (0..1) of the loudest block since the last call, then reset."""
@@ -169,16 +380,23 @@ class Recorder:
     def elapsed(self) -> float:
         """Seconds of audio recorded so far."""
         with self._lock:
+            if self._loopback and self._stream is not None:
+                # Loopback can go quiet for a while: count the time, not the buffers.
+                return max(self._frames / self._rate, time.monotonic() - self._started_at)
             return self._frames / self._rate
 
     def stop(self) -> np.ndarray:
         """Stop and return everything recorded (mono float32, 16 kHz)."""
         stream, self._stream = self._stream, None
+        ended_at = time.monotonic()
         if stream is not None:
             # stop() waits for pending buffers, so the end of speech isn't lost.
             stream.stop()
             stream.close()
         with self._lock:
+            if self._loopback:
+                self.nothing_played = self._received == 0
+                self._pad_silence(ended_at - self._started_at)
             chunks, self._chunks = self._chunks, []
         if not chunks:
             return np.zeros(0, dtype=np.float32)
