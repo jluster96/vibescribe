@@ -21,8 +21,14 @@ def test_fbank_follows_pitch():
     tone = np.where(t < 0.5, np.sin(2 * np.pi * 200 * t), np.sin(2 * np.pi * 3000 * t))
     feats = speakers.fbank((tone * 0.3).astype(np.float32))
     half = feats.shape[0] // 2
-    assert feats[:half, :10].mean() > feats[half:, :10].mean() + 5
-    assert feats[:half, -30:].mean() < feats[half:, -30:].mean() - 5
+    assert feats[:half, :10].mean() > feats[half:, :10].mean() + 2
+    assert feats[:half, -30:].mean() < feats[half:, -30:].mean() - 2
+
+
+def test_frames_use_a_hamming_window_like_wespeaker():
+    # The speaker model was trained on features made with a Hamming window.
+    assert speakers._WINDOW[0] == pytest.approx(0.08)
+    assert speakers._WINDOW.max() == pytest.approx(1.0, abs=1e-4)
 
 
 def test_mel_banks_are_triangles_in_order():

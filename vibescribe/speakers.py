@@ -38,7 +38,8 @@ def mel_banks(bins: int = MEL_BINS, fft: int = FFT, rate: int = RATE) -> np.ndar
 
 
 _BANKS = mel_banks()
-_WINDOW = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(FRAME) / (FRAME - 1))) ** 0.85  # Povey
+# Hamming, as WeSpeaker computes its features (not Kaldi's default Povey window).
+_WINDOW = 0.54 - 0.46 * np.cos(2 * np.pi * np.arange(FRAME) / (FRAME - 1))
 
 
 def fbank(audio: np.ndarray) -> np.ndarray:
