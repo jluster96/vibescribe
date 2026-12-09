@@ -4,6 +4,7 @@ import pytest
 from vibescribe.chunker import (
     CALL,
     DICTATION,
+    LIVE_TYPING,
     Chunker,
     ChunkSizes,
     find_cut,
@@ -182,3 +183,20 @@ def test_is_silent():
     assert is_silent(np.zeros(RATE, np.float32))
     assert is_silent(pause(1))
     assert not is_silent(np.concatenate([pause(1), speech(0.3)]))
+
+
+def test_live_typing_chunks_end_sooner():
+    # Sentences of about 2-3 s: typed live, the first text comes after one or
+    # two of them, not after 8 s of talking.
+    audio, pauses = talk([("s", 2.0), ("p", 0.5), ("s", 3.0), ("p", 0.5)] * 6)
+    for sizes, latest in ((LIVE_TYPING, 4.0), (DICTATION, 8.0)):
+        chunker = Chunker(sizes)
+        first = None
+        for i in range(0, audio.size, RATE // 2):
+            found = chunker.feed(audio[i : i + RATE // 2])
+            if found and first is None:
+                first = found[0]
+        assert first is not None
+        assert in_a_pause(first.end, pauses)
+        assert sizes.shortest <= first.end <= latest
+    assert LIVE_TYPING.target < DICTATION.target

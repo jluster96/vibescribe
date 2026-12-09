@@ -743,7 +743,12 @@ class MainWindow:
                 self.post(lambda: self._on_chunk_text(typer, text, failed))
 
         stream = self.transcriber.stream(self._request(), len(sources), progress, on_text)
-        sizes = chunker.CALL if self._recording_call else chunker.DICTATION
+        if self._recording_call:
+            sizes = chunker.CALL
+        elif typer is not None:
+            sizes = chunker.LIVE_TYPING
+        else:
+            sizes = chunker.DICTATION
         live = LiveRecording(sources, stream, sizes)
         live.typer = typer
         self._last_pump = time.monotonic()

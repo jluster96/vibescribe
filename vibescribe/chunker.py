@@ -54,6 +54,9 @@ class ChunkSizes:
 
 # Dictation: short chunks, so little is left to do when the key is released.
 DICTATION = ChunkSizes(target=8.0, longest=30.0)
+# Typed live as it's spoken: shorter still, so text appears sooner. Whisper
+# has a little less to go on per chunk; the text before is passed as context.
+LIVE_TYPING = ChunkSizes(target=4.0, longest=15.0)
 # Calls: longer chunks give Whisper more context and mean fewer requests.
 CALL = ChunkSizes(target=25.0, longest=45.0)
 
