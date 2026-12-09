@@ -235,6 +235,30 @@ def rounded_rect(
     return downsample(img, width, height)
 
 
+def radio_dot(size: int, gap: int, selected: bool, enabled: bool = True) -> Image.Image:
+    """A radio button's indicator, ``size`` pixels wide, with ``gap`` clear pixels after it.
+
+    Off: a grey ring. On: an accent circle with a light dot in the middle.
+    """
+    s = SUPERSAMPLE
+    big = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(big)
+    edge = size * s - 1
+    if selected:
+        draw.ellipse((0, 0, edge, edge), fill=theme.ACCENT)
+        inset = size * s * 0.3
+        draw.ellipse((inset, inset, edge - inset, edge - inset), fill=theme.TEXT_STRONG)
+    else:
+        width = max(s, round(size * s * 0.1))
+        draw.ellipse((0, 0, edge, edge), fill=theme.SURFACE, outline=theme.TEXT_FAINT, width=width)
+    dot = downsample(big, size, size)
+    if not enabled:
+        dot.putalpha(dot.getchannel("A").point(lambda a: a * 2 // 5))
+    out = Image.new("RGBA", (size + gap, size), (0, 0, 0, 0))
+    out.paste(dot, (0, 0))
+    return out
+
+
 def mic_icon(size: int, color: str | Stops, background: str = "#2b2b2b") -> Image.Image:
     """A circular badge with a microphone, used for the tray. ``color`` may be gradient stops."""
     s = SUPERSAMPLE

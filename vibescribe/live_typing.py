@@ -61,8 +61,10 @@ class Finish:
     """What to do with the whole transcript once it's ready.
 
     ``action`` is ``"type"`` (type ``text``, the part not typed yet),
-    ``"wait"`` (a modifier is down: ask again in a moment) or ``"copy"``
-    (typing can't finish it: copy the whole text instead, ``reason`` says why).
+    ``"wait"`` (a modifier is down: ask again in a moment; ``text`` is what's
+    left, to copy if it stays down) or ``"copy"`` (typing can't finish it:
+    copy ``text`` instead, ``reason`` says why). What's copied is the part not
+    typed yet, or the whole transcript if it doesn't follow on from what was.
     """
 
     action: str
@@ -102,6 +104,9 @@ class LiveTyper:
         if self.stopped or not self._pending:
             return ""
         if window != self.window:
+            log.info(
+                "Live typing stopped: the focused window changed (%s to %s)", self.window, window
+            )
             self.stop(focus_changed=True)
             return ""
         if modifiers_held or not self._any_worked:
@@ -118,17 +123,25 @@ class LiveTyper:
 
     def finish(self, transcript: str, window: object, modifiers_held: bool) -> Finish:
         """What to do with the whole transcript once it's ready."""
-        if self.focus_changed or (window != self.window and not self.stopped):
-            self.stop(focus_changed=True)
-            return Finish("copy", reason="focus")
-        if self.stopped:
-            return Finish("copy", reason="stopped")
         if not transcript.startswith(self.typed):
             # Can't happen if the chunks came in order, but never type a mismatch.
-            return Finish("copy", reason="mismatch")
-        if modifiers_held:
-            return Finish("wait")
+            log.warning("Live typing: the transcript doesn't start with what was typed")
+            self.stop()
+            return Finish("copy", transcript, reason="mismatch")
         rest = transcript[len(self.typed) :]
+        if self.typed and not rest.strip():
+            self.stop()
+            return Finish("type", "")  # all of it is typed already
+        if self.focus_changed or (window != self.window and not self.stopped):
+            if not self.focus_changed:
+                log.info("Live typing: the focused window changed (%s to %s)", self.window, window)
+            self.stop(focus_changed=True)
+            return Finish("copy", rest.strip(), reason="focus")
+        if self.stopped:
+            log.info("Live typing: stopped before the end, so the rest is copied")
+            return Finish("copy", rest.strip(), reason="stopped")
+        if modifiers_held:
+            return Finish("wait", rest.strip())
         self.typed = transcript
         self._pending = ""
         self.stopped = True

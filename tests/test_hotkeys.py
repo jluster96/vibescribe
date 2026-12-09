@@ -180,55 +180,66 @@ class TestToggleMode:
         clock = FakeClock()
         return HotkeyMatcher(hotkey, toggle=True, clock=clock), clock
 
-    def test_a_tap_toggles_on_release(self):
+    def test_a_quick_tap_toggles_on_release(self):
         m, clock = self.make()
-        assert m.key_down("right ctrl") is None
-        clock.now += 0.08  # quicker than the hold delay: still a tap
+        assert m.key_down("right ctrl") == "arm"
+        clock.now += 0.08  # released before the hold delay: no start yet
         assert m.key_up("right ctrl") == "toggle"
         # Every tap toggles; the caller decides whether that starts or stops.
-        assert m.key_down("right ctrl") is None
+        assert m.key_down("right ctrl") == "arm"
         assert m.key_up("right ctrl") == "toggle"
+
+    def test_a_tap_after_the_hold_delay_still_toggles(self):
+        m, clock = self.make()
+        m.key_down("right ctrl")
+        assert m.hold_elapsed() == "start"  # recording starts while the key is down
+        clock.now += 0.3
+        assert m.key_up("right ctrl") == "toggle"  # a tap: it keeps recording
+
+    def test_holding_is_push_to_talk(self):
+        m, clock = self.make()
+        m.key_down("right ctrl")
+        assert m.hold_elapsed() == "start"
+        clock.now += TAP_MAX_SECONDS + 2
+        assert m.key_up("right ctrl") == "stop"
 
     def test_a_shortcut_is_not_a_tap(self):
         m, _ = self.make()
         m.key_down("right ctrl")
-        assert m.key_down("c") is None
+        assert m.key_down("c") is None  # within the hold delay
+        assert m.hold_elapsed() is None
         assert m.key_up("c") is None
         assert m.key_up("right ctrl") is None
         # Back to idle afterwards.
         m.key_down("right ctrl")
         assert m.key_up("right ctrl") == "toggle"
 
-    def test_a_long_press_is_not_a_tap(self):
-        m, clock = self.make()
+    def test_a_shortcut_after_the_hold_delay_cancels(self):
+        m, _ = self.make()
         m.key_down("right ctrl")
-        clock.now += TAP_MAX_SECONDS + 0.5  # e.g. Ctrl held for a Ctrl+click
+        m.hold_elapsed()
+        assert m.key_down("c") == "cancel"
+        assert m.key_up("c") is None
         assert m.key_up("right ctrl") is None
 
     def test_the_other_side_does_not_count(self):
         m, _ = self.make()
-        m.key_down("left ctrl")
+        assert m.key_down("left ctrl") is None
         assert m.key_up("left ctrl") is None
 
-    def test_never_starts_stops_or_cancels(self):
-        m, _ = self.make()
-        actions = [m.key_down("right ctrl"), m.hold_elapsed(), m.key_down("x")]
-        actions += [m.key_up("x"), m.key_up("right ctrl")]
-        assert set(actions) == {None}
-
-    def test_combo_toggles_when_released(self):
-        m, _ = self.make("ctrl+shift+r")
+    def test_combo_starts_on_press(self):
+        m, clock = self.make("ctrl+shift+r")
         m.key_down("left ctrl")
         m.key_down("left shift")
-        assert m.key_down("r") is None
+        assert m.key_down("r") == "start"
         assert m.key_up("r") == "toggle"
         m.key_up("left shift")
         m.key_up("left ctrl")
-        # Holding ctrl+shift and tapping R again toggles again.
         m.key_down("left ctrl")
         m.key_down("left shift")
-        m.key_down("r")
-        assert m.key_up("r") == "toggle"
+        assert m.key_down("r") == "start"
+        clock.now += TAP_MAX_SECONDS + 1
+        assert m.key_up("r") == "stop"
 
     def test_modifiers_held(self):
         m, _ = self.make()

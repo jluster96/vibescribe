@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from vibescribe import cloud, engines, model_files, startup
 from vibescribe.engines import local_whisper
-from vibescribe.hotkeys import display_hotkey
+from vibescribe.hotkeys import PAUSE_STOP_SECONDS, display_hotkey
 from vibescribe.models import LANGUAGES, MODELS, Model
 from vibescribe.paths import visible_app_data_dir
 from vibescribe.settings import Settings
@@ -32,7 +32,6 @@ DEFAULT_MICROPHONE = "Default microphone"
 DEFAULT_SPEAKERS = "Default speakers"
 CUSTOM_PROVIDER = "Custom"
 # Recordings from the microphone started by a tap stop by themselves after this.
-MAX_TAP_MINUTES = 10
 
 SIDEBAR_BG = "#202020"
 ROW_BG = theme.CARD
@@ -346,7 +345,7 @@ class SettingsDialog:
 
         self.toggle_switch = self._switch(
             f,
-            "Tap the key to start and stop, instead of holding it",
+            "Tap the key to start and stop",
             s.toggle_mode,
             self._on_toggle_mode,
             row,
@@ -354,7 +353,8 @@ class SettingsDialog:
         )
         self._note(
             f,
-            f"Dictation stops by itself after {MAX_TAP_MINUTES} minutes, in case you forget it.",
+            "Holding it still records until you let go. A tapped dictation stops by itself "
+            f"after {PAUSE_STOP_SECONDS:.0f} seconds without speech, in case you forget it.",
             row + 1,
         )
         self.live_switch = self._switch(
@@ -709,7 +709,7 @@ class SettingsDialog:
         toggle = self.app.settings.toggle_mode
         self.hotkey_note.configure(
             text=(
-                "Tap to start recording, tap again to transcribe."
+                "Tap to start recording and again to transcribe, or hold it while you speak."
                 if toggle
                 else "Hold to record, release to transcribe."
             )

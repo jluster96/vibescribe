@@ -39,9 +39,13 @@ DEFAULT_HOTKEY = default_hotkey()
 # keeps shortcuts like Right Ctrl+C working: pressing C within the delay
 # cancels instead of recording.
 HOLD_DELAY_SECONDS = 0.15
-# Toggle mode: a press of the hotkey longer than this isn't a tap (it's more
-# likely Ctrl held for a Ctrl+click), so releasing it does nothing.
-TAP_MAX_SECONDS = 1.0
+# Toggle mode: a press of the hotkey up to this long is a tap, which starts or
+# stops a recording. Held longer, it's push-to-talk: recording until released.
+TAP_MAX_SECONDS = 0.5
+# A dictation started with a tap stops by itself after this long without
+# speech, in case the second tap is forgotten. (Speaker recordings and calls
+# aren't stopped: they can be quiet for a while.)
+PAUSE_STOP_SECONDS = 30.0
 
 _SIDED = ("ctrl", "alt", "shift", "win")
 MODIFIER_GROUPS: dict[str, frozenset[str]] = {
@@ -153,10 +157,13 @@ class HotkeyMatcher:
     - ``"cancel"``: another key was pressed during a modifier-only hold;
       discard the recording.
 
-    With ``toggle`` the hotkey is tapped instead of held, and the only action
-    is ``"toggle"``: a press and release of the hotkey alone, within
-    ``TAP_MAX_SECONDS``. Whether that starts or stops a recording is up to the
-    caller. Another key pressed meanwhile makes it a shortcut, which is ignored.
+    With ``toggle`` the hotkey can also be tapped. Pressing it gives
+    ``"arm"`` and ``"start"`` as above (straight away for a hotkey with a
+    non-modifier key), whether or not a recording is running: the caller starts
+    one if none is. Releasing it gives ``"toggle"`` if it was a tap (up to
+    ``TAP_MAX_SECONDS``), which starts or stops a recording, and ``"stop"`` if
+    it was held longer, as in push-to-talk. Another key pressed before the
+    hold delay makes it a shortcut, ignored; after it, ``"cancel"``.
     """
 
     IDLE, ARMED, ACTIVE, WAIT_RELEASE = "idle", "armed", "active", "wait_release"
@@ -194,7 +201,7 @@ class HotkeyMatcher:
             return None
         self.pressed.add(name)
         if self.toggle:
-            return self._toggle_down()
+            return self._toggle_down(name)
 
         if self.state == self.IDLE:
             if self._matches():
@@ -213,12 +220,23 @@ class HotkeyMatcher:
             return "cancel"
         return None
 
-    def _toggle_down(self) -> None:
-        if self.state == self.IDLE and self._matches():
-            self.state = self.ACTIVE
+    def _toggle_down(self, name: str) -> str | None:
+        if self.state == self.IDLE:
+            if not self._matches():
+                return None
             self._pressed_at = self._clock()
-        elif self.state == self.ACTIVE and not self._matches():
+            if self.modifier_only:
+                self.state = self.ARMED
+                return "arm"
+            self.state = self.ACTIVE
+            return "start"
+        if self.state == self.ARMED:
             self.state = self.WAIT_RELEASE  # another key joined: a shortcut
+            return None
+        if self.state == self.ACTIVE and self.modifier_only and not self._is_hotkey_key(name):
+            self.state = self.WAIT_RELEASE
+            return "cancel"
+        return None
 
     def key_up(self, name: str) -> str | None:
         self.pressed.discard(name)
@@ -236,10 +254,10 @@ class HotkeyMatcher:
 
     def _toggle_up(self, name: str) -> str | None:
         action = None
-        if self.state == self.ACTIVE and self._is_hotkey_key(name):
+        if self.state in (self.ARMED, self.ACTIVE) and self._is_hotkey_key(name):
             self.state = self.WAIT_RELEASE
-            if self._clock() - self._pressed_at <= TAP_MAX_SECONDS:
-                action = "toggle"
+            tap = self._clock() - self._pressed_at <= TAP_MAX_SECONDS
+            action = "toggle" if tap else "stop"
         if self.state == self.WAIT_RELEASE and not self.pressed:
             self.state = self.IDLE
         return action

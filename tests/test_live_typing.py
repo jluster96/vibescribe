@@ -45,7 +45,8 @@ def test_held_modifier_holds_text_back():
     t.add("Two.")
     assert t.take(APP, modifiers_held=True) == ""
     assert t.take(APP, modifiers_held=False) == "One. Two."
-    assert t.finish("One. Two. Three.", APP, modifiers_held=True).action == "wait"
+    wait = t.finish("One. Two. Three.", APP, modifiers_held=True)
+    assert (wait.action, wait.text) == ("wait", "Three.")  # copied if it stays down
     end = t.finish("One. Two. Three.", APP, modifiers_held=False)
     assert end.text == " Three."
 
@@ -59,14 +60,25 @@ def test_focus_change_stops_typing_and_copies_at_the_end():
     t.add("Three.")
     assert t.take(APP, False) == ""  # stays stopped, even back in the first window
     end = t.finish("One. Two. Three.", APP, False)
-    assert (end.action, end.reason) == ("copy", "focus")
+    # Only what wasn't typed is copied, so it can be pasted after it.
+    assert (end.action, end.text, end.reason) == ("copy", "Two. Three.", "focus")
 
 
 def test_focus_change_at_the_end():
     t = LiveTyper(APP)
     t.add("One.")
     t.take(APP, False)
-    assert t.finish("One. Two.", OTHER, False).action == "copy"
+    end = t.finish("One. Two.", OTHER, False)
+    assert (end.action, end.text) == ("copy", "Two.")
+
+
+def test_focus_change_after_everything_was_typed_needs_no_copy():
+    t = LiveTyper(APP)
+    t.add("One.")
+    t.add("Two.")
+    t.take(APP, False)
+    end = t.finish("One. Two.", OTHER, False)
+    assert (end.action, end.text) == ("type", "")
 
 
 def test_cancel_types_nothing_more():
@@ -76,14 +88,16 @@ def test_cancel_types_nothing_more():
     t.stop()
     t.add("Two.")
     assert t.take(APP, False) == ""
-    assert t.finish("One. Two.", APP, False).reason == "stopped"
+    end = t.finish("One. Two.", APP, False)
+    assert (end.reason, end.text) == ("stopped", "Two.")
 
 
 def test_a_transcript_that_does_not_continue_the_typed_text_is_copied():
     t = LiveTyper(APP)
     t.add("One.")
     t.take(APP, False)
-    assert t.finish("Something else.", APP, False).reason == "mismatch"
+    end = t.finish("Something else.", APP, False)
+    assert (end.reason, end.text) == ("mismatch", "Something else.")  # all of it
 
 
 def test_frontmost_window_on_macos_is_a_window_not_an_app():
