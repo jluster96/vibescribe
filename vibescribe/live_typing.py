@@ -77,14 +77,22 @@ class LiveTyper:
         self._pending = ""  # transcribed, waiting for the modifiers to be released
         self.stopped = False
         self.focus_changed = False
+        # Nothing is typed until a chunk has worked, so a recording whose chunks
+        # all fail (an error, no transcript) doesn't leave failure notes behind.
+        self._any_worked = False
 
     @property
     def has_pending(self) -> bool:
-        return bool(self._pending) and not self.stopped
+        return bool(self._pending) and not self.stopped and self._any_worked
 
-    def add(self, text: str) -> None:
-        """A chunk's text, in order. Joined like the stream joins them: one space between."""
+    def add(self, text: str, failed: bool = False) -> None:
+        """A chunk's text, in order. Joined like the stream joins them: one space between.
+
+        ``failed``: the text is a failed chunk's note, held back until a chunk works.
+        """
         piece = text.strip()
+        if not failed:
+            self._any_worked = True
         if piece and not self.stopped:
             sep = " " if self.typed or self._pending else ""
             self._pending += sep + piece
@@ -96,7 +104,7 @@ class LiveTyper:
         if window != self.window:
             self.stop(focus_changed=True)
             return ""
-        if modifiers_held:
+        if modifiers_held or not self._any_worked:
             return ""
         text, self._pending = self._pending, ""
         self.typed += text

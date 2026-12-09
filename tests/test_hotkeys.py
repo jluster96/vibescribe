@@ -238,3 +238,18 @@ class TestToggleMode:
         m.key_up("left shift")
         m.key_down("a")
         assert not m.modifiers_held()
+
+
+def test_listener_ignores_keys_sent_by_a_program_only_for_a_while():
+    # Live typing sends keys; a typed character that is the hotkey mustn't
+    # toggle the recording. Tools that remap keys send them the same way,
+    # so this only lasts as long as asked.
+    from vibescribe.hotkeys import HotkeyListener
+
+    listener = HotkeyListener("x", lambda: None, lambda: None, lambda: None, toggle=True)
+    assert not listener.ignores(injected=True)
+    listener.ignore_injected(5.0)
+    assert listener.ignores(injected=True)
+    assert not listener.ignores(injected=False)  # the real keyboard still works
+    listener.ignore_injected(-1.0)
+    assert not listener.ignores(injected=True)

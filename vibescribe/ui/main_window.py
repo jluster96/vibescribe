@@ -76,6 +76,8 @@ MAX_TAP_SECONDS = 10 * 60
 # for how long at the end before copying the text instead.
 TYPING_RETRY_MS = 100
 TYPING_WAIT_TRIES = 50
+# How long after typing the hotkey listener still ignores keys sent by a program.
+TYPING_IGNORE_SECONDS = 0.5
 SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker", "call": "Call"}
 SOURCE_ORDER = ("mic", "speaker", "call")
 HINTS = {"mic": "to dictate", "speaker": "to transcribe what plays", "call": "to record a call"}
@@ -731,8 +733,8 @@ class MainWindow:
         on_text = None
         if typer is not None:
 
-            def on_text(text: str) -> None:
-                self.post(lambda: self._on_chunk_text(typer, text))
+            def on_text(text: str, failed: bool) -> None:
+                self.post(lambda: self._on_chunk_text(typer, text, failed))
 
         stream = self.transcriber.stream(self._request(), len(sources), progress, on_text)
         sizes = chunker.CALL if self._recording_call else chunker.DICTATION
@@ -756,8 +758,8 @@ class MainWindow:
             return None
         return LiveTyper(foreground_window())
 
-    def _on_chunk_text(self, typer: LiveTyper, text: str) -> None:
-        typer.add(text)
+    def _on_chunk_text(self, typer: LiveTyper, text: str, failed: bool) -> None:
+        typer.add(text, failed)
         self._type_pending(typer)
 
     def _type_pending(self, typer: LiveTyper) -> None:
@@ -770,6 +772,9 @@ class MainWindow:
 
     def _type(self, text: str, typer: LiveTyper) -> bool:
         """Type ``text`` into the focused app, without the clipboard."""
+        # What's typed reaches the global listener too: don't let a typed
+        # character that is the hotkey stop the recording.
+        self.hotkeys.ignore_injected(TYPING_IGNORE_SECONDS + len(text) / 50)
         try:
             from pynput.keyboard import Controller
 
@@ -778,6 +783,8 @@ class MainWindow:
             log.exception("Live typing failed")
             typer.stop()
             return False
+        finally:
+            self.hotkeys.ignore_injected(TYPING_IGNORE_SECONDS)
         return True
 
     def _finish_typing(self, typer: LiveTyper, text: str, tries: int = 0) -> None:

@@ -97,3 +97,22 @@ def test_frontmost_window_on_macos_is_a_window_not_an_app():
     # Another window of the same app in front is a change of focus.
     assert frontmost_window([menu_bar, notes_b, notes_a]) != first
     assert frontmost_window([menu_bar]) is None
+
+
+def test_failure_notes_wait_for_a_chunk_that_worked():
+    note = failed_note(0.0, 8.0)
+    t = LiveTyper(APP)
+    t.add(note, failed=True)
+    assert t.take(APP, False) == ""  # if every chunk fails, nothing is typed
+    assert not t.has_pending
+    t.add("Then it worked.")
+    # In order, so the typed text still matches the history entry.
+    assert t.take(APP, False) == f"{note} Then it worked."
+
+
+def test_nothing_is_typed_when_every_chunk_fails():
+    t = LiveTyper(APP)
+    t.add(failed_note(0.0, 8.0), failed=True)
+    t.add(failed_note(8.0, 16.0), failed=True)
+    assert t.take(APP, False) == ""
+    assert t.typed == ""

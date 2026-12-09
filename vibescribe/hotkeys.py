@@ -385,6 +385,8 @@ class HotkeyListener:
         self._timer: threading.Timer | None = None
         self._listener = None
         self._paused = False
+        # Until when key events sent by a program (not the keyboard) are ignored.
+        self._ignore_injected_until = 0.0
 
     def start(self) -> None:
         """Start listening. Call on the main thread."""
@@ -394,6 +396,17 @@ class HotkeyListener:
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._listener.daemon = True
         self._listener.start()
+
+    def ignore_injected(self, seconds: float) -> None:
+        """Ignore key events sent by a program for the next ``seconds``, such as our own typing.
+
+        Only for a while: tools that remap keys (AutoHotkey, say) send them the
+        same way, and their hotkey must keep working.
+        """
+        self._ignore_injected_until = time.monotonic() + seconds
+
+    def ignores(self, injected: bool) -> bool:
+        return injected and time.monotonic() < self._ignore_injected_until
 
     def stop(self) -> None:
         self._cancel_timer()
@@ -443,7 +456,9 @@ class HotkeyListener:
             except Exception:
                 log.exception("Hotkey callback %r failed", action)
 
-    def _handle(self, key, down: bool) -> None:  # noqa: ANN001
+    def _handle(self, key, down: bool, injected: bool = False) -> None:  # noqa: ANN001
+        if self.ignores(injected):
+            return
         name = key_name(key)
         if name is None:
             return
@@ -453,11 +468,12 @@ class HotkeyListener:
             action = self._matcher.key_down(name) if down else self._matcher.key_up(name)
             self._dispatch(action)
 
-    def _on_press(self, key) -> None:  # noqa: ANN001
-        self._handle(key, down=True)
+    # pynput 1.8+ says whether an event was sent by a program (Windows, macOS).
+    def _on_press(self, key, injected: bool = False) -> None:  # noqa: ANN001
+        self._handle(key, down=True, injected=injected)
 
-    def _on_release(self, key) -> None:  # noqa: ANN001
-        self._handle(key, down=False)
+    def _on_release(self, key, injected: bool = False) -> None:  # noqa: ANN001
+        self._handle(key, down=False, injected=injected)
 
     def _on_hold_elapsed(self) -> None:
         with self._lock:

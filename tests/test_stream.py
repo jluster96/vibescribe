@@ -333,18 +333,26 @@ def test_chunk_texts_join_into_the_transcript(t, monkeypatch):
         return a
 
     monkeypatch.setattr(cloud, "transcribe", answer)
-    texts = []
-    stream = t.stream(cloud_request(), on_chunk_text=texts.append)
+    texts, failed = [], []
+
+    def on_text(text, is_failure):
+        texts.append(text)
+        failed.append(is_failure)
+
+    stream = t.stream(cloud_request(), on_chunk_text=on_text)
     for start in (0.0, 8.0, 16.0, 24.0):
         stream.add(0, Chunk(start, loud(8)))
     text = finish(stream)["text"]
     assert texts == ["One.", "[transcription failed 00:00:08–00:00:16]", "  ", "Three."]
+    assert failed == [False, True, False, False]
     assert " ".join(p.strip() for p in texts if p.strip()) == text
 
 
 def test_calls_report_no_chunk_text(t):
     texts = []
-    stream = t.stream(tr.Request(engine=local(ChunkModel())), tracks=2, on_chunk_text=texts.append)
+    stream = t.stream(
+        tr.Request(engine=local(ChunkModel())), tracks=2, on_chunk_text=lambda *a: texts.append(a)
+    )
     stream.add(0, Chunk(0.0, loud(5)))
     finish(stream)
     assert texts == []

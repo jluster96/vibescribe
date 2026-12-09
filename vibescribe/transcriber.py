@@ -61,7 +61,8 @@ class Request:
 StatusCallback = Callable[[str], None]
 ResultCallback = Callable[[str | None, str | None], None]  # (text, error)
 ProgressCallback = Callable[[float], None]  # seconds of the recording transcribed
-ChunkTextCallback = Callable[[str], None]  # a dictation chunk's text, as it's transcribed
+# A dictation chunk's text as it's transcribed, and whether it's a failed chunk's note.
+ChunkTextCallback = Callable[[str, bool], None]
 
 
 def context_prompt(vocabulary: str, previous: str, limit: int = CONTEXT_CHARS) -> str | None:
@@ -164,7 +165,7 @@ class Stream:
                     log.exception("Chunk at %.1f s failed", chunk.start)
                     exc = f"Transcription failed: {exc}"
                 state.failed.append((chunk.start, chunk.end, str(exc)))
-                self._chunk_text(calls.failed_note(chunk.start, chunk.end))
+                self._chunk_text(calls.failed_note(chunk.start, chunk.end), failed=True)
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
 
@@ -193,10 +194,10 @@ class Stream:
             self._chunk_text(text)
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
 
-    def _chunk_text(self, text: str) -> None:
+    def _chunk_text(self, text: str, failed: bool = False) -> None:
         if self._on_chunk_text is not None and not self.cancelled:
             try:
-                self._on_chunk_text(text)
+                self._on_chunk_text(text, failed)
             except Exception:
                 log.exception("Chunk text callback failed")
 
