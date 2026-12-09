@@ -197,6 +197,13 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 - Close to tray instead of quitting
 - Search the transcription history
 
+## Credits
+
+VibeScribe downloads these models the first time they're needed; they aren't bundled with the app.
+
+- **Speech recognition:** OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT), run with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT) in the CTranslate2 format SYSTRAN publishes.
+- **Telling call speakers apart:** [WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s ResNet34 speaker model ([Apache-2.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)), trained on the [VoxCeleb](https://www.robots.ox.ac.uk/~vgg/data/voxceleb/) dataset, run with [ONNX Runtime](https://onnxruntime.ai/) (MIT).
+
 ## License
 
 [MIT](LICENSE)
