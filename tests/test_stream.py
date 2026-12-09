@@ -1,0 +1,221 @@
+"""Transcribing a recording chunk by chunk while it's made (Transcriber.stream)."""
+
+import threading
+
+import numpy as np
+import pytest
+
+from vibescribe import cloud
+from vibescribe import transcriber as tr
+from vibescribe.chunker import Chunk
+
+RATE = 16_000
+
+
+def loud(seconds):
+    return (np.random.default_rng(0).standard_normal(int(seconds * RATE)) * 0.1).astype(np.float32)
+
+
+class Seg:
+    def __init__(self, start, end, text):
+        self.start, self.end, self.text = start, end, text
+
+
+class ChunkModel:
+    """Says "part N" for the Nth chunk, and remembers each prompt."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def transcribe(self, audio, **kwargs):
+        self.prompts.append(kwargs.get("initial_prompt"))
+        n = len(self.prompts)
+        return iter([Seg(0.5, 1.5, f" part {n}.")]), None
+
+
+@pytest.fixture
+def t():
+    transcriber = tr.Transcriber(on_status=lambda s: None)
+    yield transcriber
+    transcriber.shutdown()
+
+
+def finish(stream):
+    done = threading.Event()
+    result = {}
+
+    def on_done(text, err):
+        result.update(text=text, err=err)
+        done.set()
+
+    stream.finish(on_done)
+    assert done.wait(5)
+    return result
+
+
+def test_dictation_chunks_join_in_order_with_context(t):
+    t._model = ChunkModel()
+    progress = []
+    stream = t.stream(tr.Request(vocabulary="Kubernetes"), on_progress=progress.append)
+    stream.add(0, Chunk(0.0, loud(8)))
+    stream.add(0, Chunk(8.0, loud(6)))
+    assert finish(stream) == {"text": "part 1. part 2.", "err": None}
+    # The second chunk is told how the first one ended, after the vocabulary.
+    assert t._model.prompts == ["Kubernetes", "Kubernetes part 1."]
+    assert progress == [8.0, 14.0]
+
+
+def test_a_stream_keeps_the_model_its_first_chunk_used(t):
+    first, second = ChunkModel(), ChunkModel()
+    t._model, t._model_name = first, "base"
+    stream = t.stream(tr.Request())
+    stream.add(0, Chunk(0.0, loud(8)))
+
+    def switch():  # another model picked in Settings mid-recording
+        t._model, t._model_name = second, "small"
+
+    t._put(("run", switch))
+    stream.add(0, Chunk(8.0, loud(8)))
+    assert finish(stream)["text"] == "part 1. part 2."
+    assert len(first.prompts) == 2 and second.prompts == []
+    assert stream.model_name == "base"
+
+
+def test_silent_chunks_are_not_sent(t):
+    t._model = ChunkModel()
+    stream = t.stream(tr.Request())
+    stream.add(0, Chunk(0.0, np.zeros(8 * RATE, np.float32)))
+    stream.add(0, Chunk(8.0, loud(3)))
+    assert finish(stream)["text"] == "part 1."
+    assert len(t._model.prompts) == 1
+
+
+def test_call_chunks_land_on_the_call_timeline(t):
+    t._model = ChunkModel()
+    stream = t.stream(tr.Request(), tracks=2)
+    stream.add(0, Chunk(0.0, loud(25)))  # part 1 at 0:00
+    stream.add(1, Chunk(0.0, loud(25)))  # part 2 at 0:00
+    stream.add(0, Chunk(25.0, loud(20)))  # part 3 at 0:25
+    assert finish(stream)["text"] == (
+        "[00:00:00] You:\npart 1.\n\n[00:00:00] Others:\npart 2.\n\n[00:00:25] You:\npart 3."
+    )
+
+
+def test_cancel_skips_the_chunks_still_waiting(t):
+    t._model = ChunkModel()
+    gate = threading.Event()
+    t._put(("run", gate.wait))  # hold the worker until the stream is cancelled
+    stream = t.stream(tr.Request())
+    stream.add(0, Chunk(0.0, loud(5)))
+    stream.cancel()
+    gate.set()
+    assert finish(stream) == {"text": None, "err": None}
+    assert t._model.prompts == []
+
+
+def cloud_request():
+    return tr.Request(engine="cloud")
+
+
+def test_a_failed_cloud_chunk_is_tried_again(t, monkeypatch):
+    monkeypatch.setattr(tr, "RETRY_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    attempts = []
+
+    def flaky(audio, **kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise cloud.CloudError("Couldn't reach the API", retryable=True)
+        return "Got it."
+
+    monkeypatch.setattr(tr.cloud, "transcribe", flaky)
+    stream = t.stream(cloud_request())
+    stream.add(0, Chunk(0.0, loud(5)))
+    assert finish(stream) == {"text": "Got it.", "err": None}
+    assert len(attempts) == 3
+
+
+def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
+    monkeypatch.setattr(tr, "RETRY_DELAYS", (0.0,))
+    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    calls = []
+
+    def second_fails(audio, **kwargs):
+        calls.append(1)
+        if len(calls) in (2, 3):  # the second chunk, and its retry
+            raise cloud.CloudError("API error 500: boom", retryable=True)
+        return f"Chunk {len(calls)}."
+
+    monkeypatch.setattr(tr.cloud, "transcribe", second_fails)
+    stream = t.stream(cloud_request())
+    for start in (0.0, 8.0, 16.0):
+        stream.add(0, Chunk(start, loud(8)))
+    assert finish(stream)["text"] == ("Chunk 1. [transcription failed 00:00:08–00:00:16] Chunk 4.")
+
+
+def test_a_bad_key_is_not_retried_and_reported_when_nothing_worked(t, monkeypatch):
+    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    attempts = []
+
+    def rejected(audio, **kwargs):
+        attempts.append(1)
+        raise cloud.CloudError("The API key was rejected (401). Check it in Settings.")
+
+    monkeypatch.setattr(tr.cloud, "transcribe", rejected)
+    stream = t.stream(cloud_request())
+    stream.add(0, Chunk(0.0, loud(5)))
+    stream.add(0, Chunk(5.0, loud(5)))
+    result = finish(stream)
+    assert result["text"] is None
+    assert "rejected" in result["err"]
+    assert len(attempts) == 2  # once per chunk
+
+
+def test_a_failed_call_chunk_is_marked_in_that_sides_turn(t, monkeypatch):
+    class FailsOnOthers(ChunkModel):
+        def transcribe(self, audio, **kwargs):
+            if audio[0] == 0:  # the others' track starts with a zero sample here
+                raise RuntimeError("out of memory")
+            return super().transcribe(audio, **kwargs)
+
+    t._model = FailsOnOthers()
+    you = loud(25)
+    others = loud(25)
+    others[0] = 0.0
+    stream = t.stream(tr.Request(), tracks=2)
+    stream.add(0, Chunk(0.0, you))
+    stream.add(1, Chunk(0.0, others))
+    assert finish(stream)["text"] == (
+        # The gap covers the whole chunk, so it starts before your first words.
+        "[00:00:00] Others:\n[transcription failed 00:00:00–00:00:25]\n\n[00:00:00] You:\npart 1."
+    )
+
+
+def test_context_prompt():
+    assert tr.context_prompt("", "") is None
+    assert tr.context_prompt(" Vocab ", "") == "Vocab"
+    long = "word " * 100
+    prompt = tr.context_prompt("V", long, limit=20)
+    assert prompt.startswith("V word")
+    assert len(prompt) <= 22
+
+
+def test_cloud_errors_say_whether_to_retry():
+    import io
+    import urllib.error
+
+    def http(code):
+        return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b"{}"))
+
+    def fails_with(exc):
+        def urlopen(*args, **kwargs):
+            raise exc
+
+        return urlopen
+
+    for code, retry in ((500, True), (429, True), (408, True), (401, False), (400, False)):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(cloud.urllib.request, "urlopen", fails_with(http(code)))
+            with pytest.raises(cloud.CloudError) as info:
+                cloud.transcribe(np.zeros(RATE, np.float32), "http://x", "m", "k")
+        assert info.value.retryable is retry, code

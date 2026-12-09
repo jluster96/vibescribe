@@ -74,6 +74,8 @@ There's no menu bar icon on macOS. Use the Dock icon to bring the window back, *
 2. Click into any text field, **hold Right Ctrl** (**Right Option** on a Mac), speak, and release.
 3. The text is typed into the app you're in, and added to VibeScribe's history. With **auto-paste** off in Settings (⚙), it's copied to the clipboard instead.
 
+Long dictations are transcribed while you speak: every few seconds, what you've said so far is cut at a pause and sent to the model, so when you release the key only the last few seconds are left to do.
+
 You can also click the round **Record** button in the window, then click it again to stop. That transcription is copied to the clipboard rather than pasted, since VibeScribe has the focus. **Play** replays the last recording and **Transcribe again** (↻) runs it through the model once more. While a transcription is running, **Cancel** discards it.
 
 On Windows, the **Mic | Speaker** switch next to Settings picks what the next recording listens to: your microphone, or whatever your speakers or headphones are playing. Hover over either side to see which device it will use. While the window is minimized, the round button on the left of the floating pill does the same, and the tray menu has it under **Listen to**. The switch is locked while recording or transcribing, and your choice is kept after a restart.
@@ -92,7 +94,11 @@ Yes, loud and clear. Should we start with the roadmap?
 
 The transcript is saved in history, marked **Call**, and copied to the clipboard. It is never pasted into the app you're in. A call card shows the first few lines; **Show all** expands it, and the export button (or **E**) saves it as `.txt` or `.md`.
 
-Use headphones: sound from speakers reaches the microphone too. VibeScribe drops your side's text when it's a quieter copy of what the others just said, but headphones avoid the echo in the first place. Recording other people may require their consent. Calls are meant for up to about 15 minutes for now. With the cloud engine, call mode needs a model that returns timestamps (`whisper-1` on OpenAI, or Groq's Whisper models); others show an error.
+Use headphones: sound from speakers reaches the microphone too. VibeScribe drops your side's text when it's a quieter copy of what the others just said, but headphones avoid the echo in the first place. Recording other people may require their consent.
+
+Calls of an hour or more work too. Both sides are transcribed in chunks of about 25 seconds while the call goes on (the status row shows **Transcript ready to 38:00**), so the transcript is ready a few seconds after you stop. If a chunk can't be transcribed, even after trying again, the transcript says so for that stretch (`[transcription failed 00:12:30–00:13:00]`) and keeps the rest. **Play** and **Transcribe again** work on the whole call; the audio is kept in memory as 16-bit, about 230 MB for an hour, until the next recording.
+
+With the cloud engine, call mode needs a model that returns timestamps (`whisper-1` on OpenAI, or Groq's Whisper models); others show an error.
 
 In the history list, Tab to a transcription and use ↑ and ↓ to move between them, **C** or Enter to copy, and Delete to remove one. Ctrl+Z (⌘Z) undoes a delete.
 
@@ -129,7 +135,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 flowchart LR
     K[Global hotkey<br/>pynput] -->|hold / release| UI[Tk main thread]
     UI -->|start / stop| R[Recorder<br/>16 kHz mono, in memory]
-    R -->|audio| W[Transcription worker]
+    R -->|chunks cut at pauses,<br/>while recording| W[Transcription worker]
     W -->|local| FW[faster-whisper<br/>int8 on CPU]
     W -->|optional| API[OpenAI-compatible API]
     W -->|text| UI
@@ -142,10 +148,12 @@ Tk is only touched on the main thread. The hotkey listener, the transcription wo
 vibescribe/
   app.py            entry point: logging, DPI awareness, main loop
   audio.py          recording, playback, resampling
+  chunker.py        cutting a recording into chunks at pauses, while it's made
+  live.py           feeding a recording to the transcriber in chunks
   levels.py         mic loudness and waveform bar heights
   calls.py          call transcripts: merging You / Others turns, bleed filter, formats
   history.py        transcription history (history.jsonl)
-  transcriber.py    background worker, local model loading
+  transcriber.py    background worker, local model loading, chunked streams
   cloud.py          optional OpenAI-compatible API client
   hotkeys.py        push-to-talk state machine + pynput listener
   settings.py       settings dataclass, load/save, migration

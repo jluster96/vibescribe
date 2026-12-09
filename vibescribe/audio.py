@@ -232,12 +232,70 @@ def resample(audio: np.ndarray, from_rate: int, to_rate: int = SAMPLE_RATE) -> n
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
+class Resampler:
+    """Resamples a stream piece by piece, with no seams or drift between pieces.
+
+    Resampling each piece on its own would round its length every time, and
+    over an hour of pieces those roundings add up to a noticeable drift.
+    """
+
+    def __init__(self, from_rate: int, to_rate: int = SAMPLE_RATE) -> None:
+        self.from_rate = from_rate
+        self.to_rate = to_rate
+        self._ratio = from_rate / to_rate
+        self._seen = 0  # input samples so far
+        self._made = 0  # output samples so far
+        self._last: float | None = None  # the previous piece's last sample
+
+    def __call__(self, piece: np.ndarray) -> np.ndarray:
+        piece = piece.astype(np.float32, copy=False)
+        if self.from_rate == self.to_rate or piece.size == 0:
+            return piece
+        if self._last is None:
+            xp = np.arange(piece.size, dtype=np.float64)
+            fp = piece
+        else:
+            xp = np.arange(self._seen - 1, self._seen + piece.size, dtype=np.float64)
+            fp = np.concatenate([[self._last], piece])
+        self._seen += piece.size
+        self._last = float(piece[-1])
+        # Output sample k sits at input position k * ratio; make those we have samples for.
+        end = int((self._seen - 1) / self._ratio) + 1
+        positions = np.arange(self._made, end, dtype=np.float64) * self._ratio
+        self._made = max(self._made, end)
+        return np.interp(positions, xp, fp).astype(np.float32)
+
+
+_MIX_BLOCK = 1 << 20  # samples
+
+
 def mix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Two tracks played together, for listening back to a call."""
+    """Two tracks played together, for listening back to a call.
+
+    Works for float tracks and for 16-bit ones (which it returns as 16-bit).
+    """
+    if a.dtype == np.int16 and b.dtype == np.int16:
+        out = np.zeros(max(a.size, b.size), dtype=np.int16)
+        # A block at a time, so an hour-long call needs no full-length 32-bit copies.
+        for i in range(0, out.size, _MIX_BLOCK):
+            block = np.zeros(min(_MIX_BLOCK, out.size - i), dtype=np.int32)
+            for track in (a, b):
+                part = track[i : i + block.size]
+                block[: part.size] += part
+            out[i : i + block.size] = np.clip(block, -32767, 32767)
+        return out
+    a, b = to_float32(a), to_float32(b)
     out = np.zeros(max(a.size, b.size), dtype=np.float32)
     out[: a.size] += a
     out[: b.size] += b
     return np.clip(out, -1.0, 1.0)
+
+
+def to_float32(audio: np.ndarray) -> np.ndarray:
+    """16-bit samples (as kept for playback) back to float [-1, 1]; float passes through."""
+    if audio.dtype == np.int16:
+        return audio.astype(np.float32) / 32767
+    return audio.astype(np.float32, copy=False)
 
 
 def to_int16(audio: np.ndarray) -> np.ndarray:
@@ -248,11 +306,12 @@ def to_int16(audio: np.ndarray) -> np.ndarray:
 def to_wav_bytes(audio: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
     """Encode mono float audio as a 16-bit WAV file in memory."""
     buf = io.BytesIO()
+    samples = audio if audio.dtype == np.int16 else to_int16(audio)
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(to_int16(audio).tobytes())
+        w.writeframes(samples.tobytes())
     return buf.getvalue()
 
 
@@ -334,6 +393,7 @@ class Recorder:
         self._loopback = False
         self._started_at = 0.0
         self._received = 0  # frames that came from the device, not gap filling
+        self._resampler: Resampler | None = None  # set once take_new() is used
         # After stop(): True if a system audio source played nothing at all.
         self.nothing_played = False
 
@@ -356,6 +416,7 @@ class Recorder:
             self._peak = 0.0
             self._started_at = time.monotonic()
         self.nothing_played = False
+        self._resampler = None
         self._loopback = bool(device and device.loopback)
         if self._loopback:
             stream = _LoopbackStream(device.name, self._add_loopback_block)
@@ -430,8 +491,28 @@ class Recorder:
                 return max(self._frames / self._rate, time.monotonic() - self._started_at)
             return self._frames / self._rate
 
+    def take_new(self) -> np.ndarray:
+        """The audio recorded since the last call (mono float32, 16 kHz).
+
+        What it returns is no longer kept, so a long recording read this way
+        doesn't pile up in memory. ``stop()`` then returns only the rest.
+        """
+        with self._lock:
+            if self._loopback and self._stream is not None:
+                # Silence while nothing plays, so the track keeps up with the clock.
+                self._pad_silence(time.monotonic() - self._started_at)
+            chunks, self._chunks = self._chunks, []
+        if self._resampler is None:
+            self._resampler = Resampler(self._rate)
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        return self._resampler(np.concatenate(chunks))
+
     def stop(self) -> np.ndarray:
-        """Stop and return everything recorded (mono float32, 16 kHz)."""
+        """Stop and return what was recorded (mono float32, 16 kHz).
+
+        That's everything, or after ``take_new()`` everything since its last call.
+        """
         stream, self._stream = self._stream, None
         ended_at = time.monotonic()
         if stream is not None:
@@ -445,6 +526,8 @@ class Recorder:
             chunks, self._chunks = self._chunks, []
         if not chunks:
             return np.zeros(0, dtype=np.float32)
+        if self._resampler is not None:
+            return self._resampler(np.concatenate(chunks))
         return resample(np.concatenate(chunks), self._rate, SAMPLE_RATE)
 
 

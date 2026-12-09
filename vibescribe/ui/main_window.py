@@ -25,7 +25,7 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, levels
+from vibescribe import audio, calls, chunker, levels
 from vibescribe import settings as settings_store
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
@@ -35,9 +35,10 @@ from vibescribe.hotkeys import (
     accessibility_trusted,
     display_hotkey,
 )
+from vibescribe.live import LiveRecording
 from vibescribe.paths import asset
 from vibescribe.settings import Settings
-from vibescribe.transcriber import Request, Transcriber
+from vibescribe.transcriber import Request, Stream, Transcriber
 from vibescribe.ui import theme
 from vibescribe.ui.history_view import HistoryView
 from vibescribe.ui.icons import gradient_text, mic_icon
@@ -63,6 +64,10 @@ CLIPBOARD_RESTORE_MS = 500
 SILENT_MIC_SECONDS = 2.5
 # How long the overlay shows "Inserted" after a paste.
 INSERTED_SECONDS = 1.0
+# How often the recording so far is handed on for transcription in chunks.
+PUMP_SECONDS = 0.5
+# Progress is shown in the status row for recordings at least this long.
+PROGRESS_MIN_SECONDS = 30.0
 SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker", "call": "Call"}
 SOURCE_ORDER = ("mic", "speaker", "call")
 HINTS = {"mic": "to dictate", "speaker": "to transcribe what plays", "call": "to record a call"}
@@ -85,6 +90,10 @@ class MainWindow:
         self._last_audio: np.ndarray | None = None
         # The last call's two tracks (you, the others); _last_audio is them mixed.
         self._last_call: tuple[np.ndarray, np.ndarray] | None = None
+        # The recording in progress, transcribed in chunks while it's made.
+        self._live: LiveRecording | None = None
+        self._last_pump = 0.0
+        self._streams: dict[int, Stream] = {}  # job id -> its stream, to cancel it
         self._recording_source: str | None = None  # "button" or "hotkey"
         self._capture: HotkeyCapture | None = None
         self._settings_dialog = None
@@ -274,6 +283,10 @@ class MainWindow:
         self._status_right = tk.Frame(middle, bg=theme.PANEL)
         self._status_right.grid(row=0, column=2, sticky="e", padx=(px(8), 0))
         self._hint = self._build_hint(self._status_right)
+        # While recording: how much of it is already transcribed.
+        self._ready = tk.Label(
+            self._status_right, font=fonts.small, bg=theme.PANEL, fg=theme.TEXT_MUTED
+        )
         self._cancel_button = PillButton(
             self._status_right,
             "Cancel",
@@ -428,6 +441,8 @@ class MainWindow:
             child.pack_forget()
         if state == "processing":
             self._cancel_button.pack()
+        elif state == "recording" and self._ready.cget("text"):
+            self._ready.pack()
         elif idle and self._hotkey_ok and not self._needs_accessibility:
             self._hint.pack()
         self._wrap_status()
@@ -503,6 +518,9 @@ class MainWindow:
         t = time.monotonic()
         self.mic_button.tick(t)
         if self._recorder.is_recording:
+            if self._live is not None and t - self._last_pump >= PUMP_SECONDS:
+                self._last_pump = t
+                self._pump_live()
             level = self._recorder.take_level()
             elapsed = self._recorder.elapsed
             if self._recording_call:
@@ -637,8 +655,46 @@ class MainWindow:
         self._heard_sound = False
         self._warned_silent = False
         self._inserted_until = 0.0
+        self._live = self._start_live()
+        self._ready.configure(text="")
         self._set_status(self._recording_status())
         self._refresh_state()
+
+    def _start_live(self) -> LiveRecording:
+        """Transcribe the recording just started in chunks, while it's made."""
+        sources = [self._recorder, self._others] if self._recording_call else [self._recorder]
+
+        def progress(seconds: float) -> None:
+            self.post(lambda: self._on_live_progress(live, seconds))
+
+        stream = self.transcriber.stream(self._request(), len(sources), progress)
+        sizes = chunker.CALL if self._recording_call else chunker.DICTATION
+        live = LiveRecording(sources, stream, sizes)
+        self._last_pump = time.monotonic()
+        return live
+
+    def _pump_live(self) -> None:
+        try:
+            self._live.pump()
+        except Exception:
+            log.exception("Could not hand on the recording for transcription")
+
+    def _on_live_progress(self, live: LiveRecording, seconds: float) -> None:
+        live.transcribed = seconds
+        if live is self._live:
+            # Still recording: a quiet note on the right of the status row.
+            self._ready.configure(text=f"Transcript ready to {levels.format_elapsed(seconds)}")
+            if self._state() == "recording" and not self._ready.winfo_ismapped():
+                self._refresh_state()
+        elif live.job in self._jobs and len(self._jobs) == 1:
+            self._set_status(self._transcribing_status(live))
+
+    @staticmethod
+    def _transcribing_status(live: LiveRecording) -> str:
+        if live.duration < PROGRESS_MIN_SECONDS:
+            return "Transcribing\u2026"
+        done = levels.format_elapsed(min(live.transcribed, live.duration))
+        return f"Transcribed {done} of {levels.format_elapsed(live.duration)}\u2026"
 
     def _start_call(self) -> None:
         """Start the microphone and the speakers together, as two tracks of one call."""
@@ -661,54 +717,85 @@ class MainWindow:
         if not self._recorder.is_recording:
             return
         was_call, self._recording_call = self._recording_call, False
+        live, self._live = self._live, None
         try:
             clip = self._recorder.stop()
+        except Exception:
+            if live is not None:
+                live.cancel()  # no transcript is coming, so don't work on its chunks
+            raise
         finally:
             self._recording_source = None
             # Stopped even if the mic failed to, so it can't keep recording into the next call.
             others = self._others.stop() if was_call else None
+        rests = [clip, others] if was_call else [clip]
+        # The last of the audio goes to the stream too; what comes back is each whole track.
+        tracks = live.finish(rests) if live is not None else rests
         if was_call:
-            self._finish_call(clip, others, transcribe)
+            self._finish_call(tracks[0], tracks[1], transcribe, live)
             return
         if self._recorder.nothing_played:
             # Don't send silence to Whisper: it tends to invent text for it.
-            self._set_status("Ready")
-            self._refresh_state()
-            self.toast.show("Nothing was playing on the speakers.")
+            self._drop_live(live, "Nothing was playing on the speakers.")
             return
-        if audio.is_too_short(clip):
-            self._set_status("Ready")
-            self._refresh_state()
-            self.toast.show("Too short. Hold the key while you speak.")
+        if audio.is_too_short(tracks[0]):
+            self._drop_live(live, "Too short. Hold the key while you speak.")
             return
-        self._last_audio = clip
+        self._last_audio = tracks[0]
         self._last_call = None
-        if transcribe:
-            self.transcribe_last(paste=paste)
-        else:
-            self._set_status("Ready")
-            self._refresh_state()
+        self._after_recording(live, transcribe, paste)
 
-    def _finish_call(self, you: np.ndarray, others: np.ndarray, transcribe: bool) -> None:
+    def _finish_call(
+        self, you: np.ndarray, others: np.ndarray, transcribe: bool, live: LiveRecording | None
+    ) -> None:
         if self._others.nothing_played:
             # Nothing to transcribe there; Whisper would only invent text for silence.
-            others = np.zeros(0, dtype=np.float32)
+            others = np.zeros(0, dtype=you.dtype)
         if audio.is_too_short(you):
-            self._set_status("Ready")
-            self._refresh_state()
-            self.toast.show("Too short to transcribe.")
+            self._drop_live(live, "Too short to transcribe.")
             return
         self._last_call = (you, others)
         self._last_audio = audio.mix(you, others)
-        if transcribe:
-            self.transcribe_last()
-        else:
+        self._after_recording(live, transcribe, paste=False)
+
+    def _drop_live(self, live: LiveRecording | None, message: str) -> None:
+        if live is not None:
+            live.cancel()
+        self._set_status("Ready")
+        self._refresh_state()
+        self.toast.show(message)
+
+    def _after_recording(self, live: LiveRecording | None, transcribe: bool, paste: bool) -> None:
+        if not transcribe:
+            if live is not None:
+                live.cancel()
             self._set_status("Ready")
             self._refresh_state()
+        elif live is None:
+            self.transcribe_last(paste=paste)
+        else:
+            self._finish_live(live, paste)
+
+    def _finish_live(self, live: LiveRecording, paste: bool) -> None:
+        """Wait for the stream's last chunks, then use its transcript like any other."""
+        meta = self._meta(live.duration, is_call=live.stream.is_call)
+        if live.stream.model_name:
+            meta["model"] = live.stream.model_name  # the one its chunks used
+        job = self._start_job()
+        live.job = job
+        self._streams[job] = live.stream
+        self._set_status(self._transcribing_status(live))
+        self._refresh_state()
+        live.stream.finish(
+            lambda text, err: self.post(lambda: self._on_transcribed(job, text, err, meta, paste))
+        )
 
     def cancel_recording(self) -> None:
         if self._recorder.is_recording:
             was_call, self._recording_call = self._recording_call, False
+            live, self._live = self._live, None
+            if live is not None:
+                live.cancel()
             try:
                 self._recorder.stop()
             finally:
@@ -755,31 +842,48 @@ class MainWindow:
         if self._state() == "idle":
             self._set_status(text)
 
-    def transcribe_last(self, paste: bool = False) -> None:
-        """Transcribe the last recording. ``paste`` types it into the active app."""
-        if self._last_audio is None:
-            return
+    def _request(self, **tracks: np.ndarray | None) -> Request:
+        """A transcription request with the current settings."""
         s = self.settings
-        call = self._last_call
-        request = Request(
-            audio=call[0] if call is not None else self._last_audio,
-            others_audio=call[1] if call is not None else None,
+        return Request(
             engine=s.engine,
             language=s.language,
             vocabulary=s.vocabulary,
             cloud_base_url=s.cloud_base_url,
             cloud_model=s.cloud_model,
+            **tracks,
         )
+
+    def _meta(self, duration: float, is_call: bool) -> dict:
+        """What a history entry records besides the text."""
+        s = self.settings
         model = s.cloud_model if s.engine == "cloud" else (self.transcriber.model_name or s.model)
-        meta = {
+        return {
             "engine": s.engine,
             "model": model,
-            "duration": audio.duration_seconds(self._last_audio),
-            "kind": "call" if call is not None else "dictation",
+            "duration": duration,
+            "kind": "call" if is_call else "dictation",
         }
+
+    def _start_job(self) -> int:
         job = self._next_job
         self._next_job += 1
         self._jobs.add(job)
+        return job
+
+    def transcribe_last(self, paste: bool = False) -> None:
+        """Transcribe the last recording in one go. ``paste`` types it into the active app."""
+        if self._last_audio is None:
+            return
+        call = self._last_call
+        if call is not None:
+            request = self._request(
+                audio=audio.to_float32(call[0]), others_audio=audio.to_float32(call[1])
+            )
+        else:
+            request = self._request(audio=audio.to_float32(self._last_audio))
+        meta = self._meta(audio.duration_seconds(self._last_audio), is_call=call is not None)
+        job = self._start_job()
         self._set_status("Transcribing\u2026")
         self._refresh_state()
         self.transcriber.transcribe(
@@ -792,6 +896,10 @@ class MainWindow:
         if not self._jobs:
             return
         self._cancelled |= self._jobs
+        for job in self._jobs:
+            stream = self._streams.pop(job, None)
+            if stream is not None:
+                stream.cancel()  # its chunks still waiting are skipped
         self._jobs.clear()
         self._set_status("Ready")
         self._refresh_state()
@@ -800,6 +908,7 @@ class MainWindow:
     def _on_transcribed(
         self, job: int, text: str | None, error: str | None, meta: dict, paste: bool
     ) -> None:
+        self._streams.pop(job, None)
         if job in self._cancelled:
             self._cancelled.discard(job)
             return

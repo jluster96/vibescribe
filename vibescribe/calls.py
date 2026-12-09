@@ -89,6 +89,11 @@ def split_at_pauses(segment: Segment, pause: float = SPLIT_PAUSE_SECONDS) -> lis
     ]
 
 
+def failed_note(start: float, end: float) -> str:
+    """Stands in the transcript for a stretch that couldn't be transcribed."""
+    return f"[transcription failed {format_timestamp(start)}\u2013{format_timestamp(end)}]"
+
+
 def merge_turns(
     you: list[Segment],
     others: list[Segment],

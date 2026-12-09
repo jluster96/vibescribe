@@ -42,7 +42,15 @@ DEFAULT_PROVIDER = PROVIDERS[0]
 
 
 class CloudError(RuntimeError):
-    """A cloud request failed; the message is shown to the user."""
+    """A cloud request failed; the message is shown to the user.
+
+    ``retryable`` is True when trying again may work: the network, a timeout,
+    rate limiting or a server error, but not a bad key or a bad request.
+    """
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 # --- API key storage ----------------------------------------------------------
@@ -225,11 +233,14 @@ def _request(
         with urllib.request.urlopen(request, timeout=timeout_for(audio)) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise CloudError(_http_error_message(exc)) from exc
+        retry = exc.code in (408, 429) or exc.code >= 500
+        raise CloudError(_http_error_message(exc), retryable=retry) from exc
     except urllib.error.URLError as exc:
         host = urlparse(base_url).netloc or base_url
-        raise CloudError(f"Couldn't reach {host}: {exc.reason}") from exc
-    except (TimeoutError, ValueError) as exc:
+        raise CloudError(f"Couldn't reach {host}: {exc.reason}", retryable=True) from exc
+    except TimeoutError as exc:
+        raise CloudError(f"Transcription request failed: {exc}", retryable=True) from exc
+    except ValueError as exc:
         raise CloudError(f"Transcription request failed: {exc}") from exc
     if not isinstance(data, dict):
         raise CloudError("The API response didn't include any text")

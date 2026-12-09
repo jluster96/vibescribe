@@ -22,6 +22,13 @@ class Track:
         return np.zeros(0, np.float32)
 
 
+class Live:
+    cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+
 @pytest.mark.parametrize("method", ["stop", "cancel"])
 def test_a_failing_mic_still_stops_the_speakers(method):
     from vibescribe.ui.main_window import MainWindow
@@ -30,6 +37,7 @@ def test_a_failing_mic_still_stops_the_speakers(method):
     win._recorder, win._others = Track(fail=True), Track()
     win._recording_call = True
     win._recording_source = "button"
+    live = win._live = Live()
     with pytest.raises(OSError):
         if method == "stop":
             MainWindow.stop_recording(win, transcribe=False)
@@ -37,3 +45,6 @@ def test_a_failing_mic_still_stops_the_speakers(method):
             MainWindow.cancel_recording(win)
     assert not win._others.is_recording
     assert not win._recording_call
+    # The chunks already queued for transcription are dropped too.
+    assert live.cancelled
+    assert win._live is None
