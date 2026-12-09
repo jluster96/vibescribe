@@ -360,6 +360,7 @@ class MainWindow:
             on_copy=self._copy_entry,
             on_delete=self._delete_entry,
             on_export=self._export_entry,
+            on_rename=self._rename_speakers,
             on_clear=self._clear_history,
         )
         self.history_view.pack(fill="both", expand=True)
@@ -585,6 +586,30 @@ class MainWindow:
             messagebox.showerror("VibeScribe", f"Couldn't save the file:\n{exc}", parent=self.root)
             return
         self.toast.show(f"Saved {Path(path).name}")
+
+    def _rename_speakers(self, entry: Entry) -> None:
+        """Ask for new speaker names, then rewrite the transcript with them."""
+        from vibescribe.ui.rename_dialog import RenameSpeakersDialog
+
+        names = calls.speakers_in(entry.text)
+        if not names:
+            self.toast.show("No speakers to rename in this transcript.")
+            return
+
+        def save(changes: dict[str, str]) -> None:
+            text = calls.rename_speakers(entry.text, changes)
+            if text != entry.text:
+                self._set_entry_text(entry, text)
+                self.toast.show(
+                    "Speakers renamed", undo=lambda: self._set_entry_text(entry, entry.text)
+                )
+
+        RenameSpeakersDialog(self.root, names, save, set_icon=self.set_window_icon)
+
+    def _set_entry_text(self, entry: Entry, text: str) -> None:
+        changed = replace(entry, text=text)
+        self.history.replace(changed)
+        self.history_view.replace(changed)
 
     def _copy_entry(self, entry: Entry) -> None:
         self._cancel_clipboard_restore()
@@ -851,6 +876,7 @@ class MainWindow:
             vocabulary=s.vocabulary,
             cloud_base_url=s.cloud_base_url,
             cloud_model=s.cloud_model,
+            speakers=s.call_speakers,
             **tracks,
         )
 

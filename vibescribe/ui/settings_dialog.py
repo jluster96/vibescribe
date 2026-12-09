@@ -156,6 +156,26 @@ class SettingsDialog:
                 justify="left",
             ).grid(row=row, column=1, columnspan=2, sticky="w")
             row += 1
+            ToggleSwitch(
+                body,
+                "Tell apart the people on the other side of a call",
+                value=s.call_speakers,
+                command=lambda value: self._update(call_speakers=value),
+                font=(app.font_family, 10),
+            ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(10, 4))
+            row += 1
+            ttk.Label(
+                body,
+                text=(
+                    "Their turns are labelled Speaker 1, Speaker 2… by voice, on this computer. "
+                    "Rename them from the call's card. The first call downloads a 26 MB "
+                    "speaker model."
+                ),
+                style="Muted.TLabel",
+                wraplength=380,
+                justify="left",
+            ).grid(row=row, column=1, columnspan=2, sticky="w")
+            row += 1
 
         data_dir = visible_app_data_dir()
         ttk.Label(body, text=str(data_dir), style="Muted.TLabel", wraplength=300).grid(

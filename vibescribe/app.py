@@ -68,6 +68,7 @@ def _smoke_check() -> None:
 
         import ctranslate2  # noqa: F401
         import hf_xet  # noqa: F401
+        import onnxruntime  # noqa: F401  (voice detection, telling call speakers apart)
         from faster_whisper import WhisperModel  # noqa: F401
 
         # huggingface_hub only uses hf_xet (fast downloads) if its metadata is
