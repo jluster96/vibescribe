@@ -186,6 +186,11 @@ def gpu_error_message(exc: Exception) -> str:
     return f"The GPU couldn't be used: {text}"
 
 
+# Handles from os.add_dll_directory, kept for as long as the app runs: closing
+# one takes its folder off the search path again.
+_dll_dirs: list = []
+
+
 @functools.cache
 def add_cuda_dll_dirs() -> list[Path]:
     """Let Windows find cuBLAS and cuDNN installed with pip (``vibescribe[cuda]``).
@@ -201,7 +206,7 @@ def add_cuda_dll_dirs() -> list[Path]:
         if base.is_dir():
             found += [d for d in sorted(base.glob("*/bin")) if d.is_dir()]
     for folder in found:
-        os.add_dll_directory(str(folder))
+        _dll_dirs.append(os.add_dll_directory(str(folder)))
         os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
     if found:
         log.info("CUDA libraries from: %s", ", ".join(map(str, found)))
