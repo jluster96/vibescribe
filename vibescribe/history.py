@@ -172,6 +172,14 @@ class History:
         if len(self.entries) != before:
             self._rewrite()
 
+    def replace(self, entry: Entry) -> None:
+        """Save a changed entry (the same id) in place, e.g. after renaming speakers."""
+        for i, e in enumerate(self.entries):
+            if e.id == entry.id:
+                self.entries[i] = entry
+                self._rewrite()
+                return
+
     def restore(self, entry: Entry) -> None:
         """Put a deleted entry back where it was, for Undo."""
         if any(e.id == entry.id for e in self.entries):

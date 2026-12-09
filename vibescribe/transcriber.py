@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vibescribe import calls, cloud
+from vibescribe import calls, cloud, speakers
 from vibescribe.audio import SAMPLE_RATE
 from vibescribe.chunker import Chunk, is_silent
 from vibescribe.models import whisper_language
@@ -73,6 +73,8 @@ class Request:
     # A call: ``audio`` is the microphone (you), this is the system audio
     # (the others). The result is a transcript with labelled turns.
     others_audio: np.ndarray | None = None
+    # A call: tell the people on the other side apart (Speaker 1, Speaker 2...).
+    speakers: bool = False
 
     @property
     def is_call(self) -> bool:
@@ -94,6 +96,17 @@ def context_prompt(vocabulary: str, previous: str, limit: int = CONTEXT_CHARS) -
     return prompt or None
 
 
+def voice_prints(
+    model: speakers.SpeakerModel, segments: list[calls.Segment], audio: np.ndarray
+) -> tuple[list[tuple[float, float]], np.ndarray]:
+    """Windows over the speech in ``segments`` and a voice fingerprint for each."""
+    windows = speakers.speech_windows(speakers.speech_spans(segments), audio.size / SAMPLE_RATE)
+    if not windows:
+        return [], np.zeros((0, 1), dtype=np.float32)
+    clips = [audio[int(a * SAMPLE_RATE) : int(b * SAMPLE_RATE)] for a, b in windows]
+    return windows, model.embed(clips)
+
+
 def _shift(segment: calls.Segment, offset: float) -> calls.Segment:
     """A chunk's segment moved onto the whole recording's timeline."""
     words = tuple((s + offset, e + offset, t) for s, e, t in segment.words)
@@ -110,6 +123,9 @@ class _Track:
     transcribed: int = 0  # chunks with speech that were transcribed
     done: float = 0.0  # seconds of the track dealt with
     context: str = ""
+    # The others' track of a call: windows of speech and their voice fingerprints.
+    windows: list[tuple[float, float]] = field(default_factory=list)
+    prints: list[np.ndarray] = field(default_factory=list)
 
 
 class Stream:
@@ -139,6 +155,8 @@ class Stream:
         # next recording.
         self.model = None
         self.model_name: str | None = None
+        # Telling the others apart; turned off for the stream if the speaker model fails.
+        self._speakers = self.is_call and request.speakers
 
     def add(self, track: int, chunk: Chunk) -> None:
         self._transcriber._put(("run", lambda: self._run_chunk(track, chunk)))
@@ -192,9 +210,27 @@ class Stream:
         if self.is_call:
             state.segments += [_shift(s, chunk.start) for s in found]
             text = " ".join(s.text.strip() for s in found)
+            if state is self._tracks[1]:
+                self._voice_prints(state, found, audio, chunk.start)
         else:
             state.texts.append((chunk.start, text))
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
+
+    def _voice_prints(
+        self, state: _Track, found: list[calls.Segment], audio: np.ndarray, offset: float
+    ) -> None:
+        """Fingerprint the voices in a chunk of the others' track, for the end of the call."""
+        if not self._speakers or not found:
+            return
+        try:
+            windows, prints = voice_prints(self._transcriber._speaker_model(), found, audio)
+        except Exception:
+            log.exception("Couldn't tell the speakers apart; the transcript will say Others")
+            self._speakers = False
+            return
+        state.windows += [(a + offset, b + offset) for a, b in windows]
+        if windows:
+            state.prints.append(prints)
 
     def _run_finish(self, on_done: ResultCallback) -> None:
         if self.cancelled:
@@ -205,9 +241,16 @@ class Stream:
             on_done(None, failed[0][2])  # nothing worked: say why, as for a whole recording
             return
         if self.is_call:
+            theirs = self._tracks[1]
+            others = theirs.segments
+            if self._speakers and theirs.prints:
+                labels = speakers.cluster(np.concatenate(theirs.prints))
+                others = speakers.label_segments(others, theirs.windows, labels)
             you, others = (
-                t.segments + [calls.Segment(s, e, calls.failed_note(s, e)) for s, e, _ in t.failed]
-                for t in self._tracks
+                segments + [calls.Segment(s, e, calls.failed_note(s, e)) for s, e, _ in t.failed]
+                for t, segments in zip(
+                    self._tracks, (self._tracks[0].segments, others), strict=True
+                )
             )
             on_done(calls.transcript(you, others), None)
             return
@@ -223,6 +266,7 @@ class Transcriber:
         self._model = None
         self._model_name: str | None = None
         self._load_error: str | None = None
+        self._speaker_models: speakers.SpeakerModel | None = None
         self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
         self._thread.start()
 
@@ -353,6 +397,31 @@ class Transcriber:
         segments, _ = model.transcribe(audio, **options)
         return "".join(segment.text for segment in segments).strip()
 
+    def _speaker_model(self) -> speakers.SpeakerModel:
+        """The model that tells voices apart, loaded (or downloaded once) on first use."""
+        if self._speaker_models is None:
+            self._speaker_models = speakers.SpeakerModel(self._speaker_model_path())
+        return self._speaker_models
+
+    def _speaker_model_path(self) -> str:
+        from huggingface_hub import hf_hub_download
+
+        # Offline-first, like the Whisper models.
+        for root in model_roots():
+            try:
+                return hf_hub_download(
+                    speakers.MODEL_REPO,
+                    speakers.MODEL_FILE,
+                    cache_dir=str(root),
+                    local_files_only=True,
+                )
+            except Exception:
+                continue
+        self._on_status("Downloading speaker model (one time only)…")
+        return hf_hub_download(
+            speakers.MODEL_REPO, speakers.MODEL_FILE, cache_dir=str(models_dir())
+        )
+
     def _loaded_model(self):  # noqa: ANN202
         if self._model is None:
             raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
@@ -367,7 +436,22 @@ class Transcriber:
                 found.append([])
                 continue
             found.append(self._call_segments(request, audio))
+        if request.speakers and found[1]:
+            found[1] = self._label_speakers(found[1], request.others_audio)
         return calls.transcript(found[0], found[1])
+
+    def _label_speakers(
+        self, segments: list[calls.Segment], audio: np.ndarray
+    ) -> list[calls.Segment]:
+        """The others' segments with a speaker each, or as they were if that fails."""
+        try:
+            windows, prints = voice_prints(self._speaker_model(), segments, audio)
+        except Exception:
+            log.exception("Couldn't tell the speakers apart; the transcript will say Others")
+            return segments
+        if not windows:
+            return segments
+        return speakers.label_segments(segments, windows, speakers.cluster(prints))
 
     def _call_segments(
         self,

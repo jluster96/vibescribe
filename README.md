@@ -18,7 +18,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
 - **Transcribe what your computer plays.** On Windows, flip the **Mic | Speaker** switch to transcribe a meeting, video or podcast instead of your voice, and flip it back to dictate.
-- **Call transcripts.** On Windows, **Call** records your microphone and your speakers together and gives a transcript with timestamped turns labelled **You** and **Others**, which you can copy or export as `.txt` or `.md`.
+- **Call transcripts.** On Windows, **Call** records your microphone and your speakers together and gives a transcript with timestamped turns labelled **You**, **Speaker 1**, **Speaker 2**… (rename them to real names), which you can copy or export as `.txt` or `.md`.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -82,17 +82,24 @@ On Windows, the **Mic | Speaker** switch next to Settings picks what the next re
 
 ### Calls
 
-Choose **Call** on the same switch to record both sides of a call: your microphone as **You**, and what the speakers play as **Others**. Start and stop it with the hotkey or the Record button, as usual. While it records, the waveform shows you on the left in blue and the others on the right in pink. When it stops, both sides are transcribed and merged into turns, one paragraph per turn, each with its time:
+Choose **Call** on the same switch to record both sides of a call: your microphone as **You**, and what the speakers play as the other side. Start and stop it with the hotkey or the Record button, as usual. While it records, the waveform shows you on the left in blue and the others on the right in pink. When it stops, both sides are transcribed and merged into turns, one paragraph per turn, each with its time. The people on the other side are told apart by their voices:
 
 ```
 [00:00:03] You:
 Hi, thanks for joining. Can everyone hear me?
 
-[00:00:07] Others:
-Yes, loud and clear. Should we start with the roadmap?
+[00:00:07] Speaker 1:
+Yes, loud and clear.
+
+[00:00:09] Speaker 2:
+Same here. Should we start with the roadmap?
 ```
 
 The transcript is saved in history, marked **Call**, and copied to the clipboard. It is never pasted into the app you're in. A call card shows the first few lines; **Show all** expands it, and the export button (or **E**) saves it as `.txt` or `.md`.
+
+To put names to the speakers, use the people button on the call's card (or **R**): type a name for each, such as "Speaker 1" → "Alex". The names apply to the whole transcript and its exports, and are kept in history. If one person was split into two speakers, give both the same name to merge them; Ctrl+Z (⌘Z) undoes a rename.
+
+Speakers are told apart on your computer, with a small voice model (26 MB, downloaded once on the first call) and no account or key. It works best when people take turns; with very similar voices, or people talking over each other, it can merge two people or split one. Turn it off with **Tell apart the people on the other side of a call** in Settings, and the other side is labelled **Others** as before.
 
 Use headphones: sound from speakers reaches the microphone too. VibeScribe drops your side's text when it's a quieter copy of what the others just said, but headphones avoid the echo in the first place. Recording other people may require their consent.
 
@@ -112,6 +119,7 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
 | Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
 | Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
+| Tell apart the people on the other side of a call (Windows) | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
 | Engine | **Local (offline)** or **Cloud API (your key)** |
 | Language | A specific language, or auto-detect |
 | Custom words | Names and terms Whisper should spell correctly |
@@ -126,7 +134,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
 - **History:** the text of each transcription and call transcript (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
-- **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
+- **Models:** each model is downloaded once from Hugging Face the first time you select it (the speaker model, the first time you record a call) and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
 ## How it works
@@ -151,7 +159,8 @@ vibescribe/
   chunker.py        cutting a recording into chunks at pauses, while it's made
   live.py           feeding a recording to the transcriber in chunks
   levels.py         mic loudness and waveform bar heights
-  calls.py          call transcripts: merging You / Others turns, bleed filter, formats
+  calls.py          call transcripts: merging turns, bleed filter, formats, renaming
+  speakers.py       telling call speakers apart: voice fingerprints and grouping
   history.py        transcription history (history.jsonl)
   transcriber.py    background worker, local model loading, chunked streams
   cloud.py          optional OpenAI-compatible API client
@@ -187,6 +196,13 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 - Optional GPU acceleration (CUDA)
 - Close to tray instead of quitting
 - Search the transcription history
+
+## Credits
+
+VibeScribe downloads these models the first time they're needed; they aren't bundled with the app.
+
+- **Speech recognition:** OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT), run with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT) in the CTranslate2 format SYSTRAN publishes.
+- **Telling call speakers apart:** [WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s ResNet34 speaker model ([Apache-2.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)), trained on the [VoxCeleb](https://www.robots.ox.ac.uk/~vgg/data/voxceleb/) dataset, run with [ONNX Runtime](https://onnxruntime.ai/) (MIT).
 
 ## License
 

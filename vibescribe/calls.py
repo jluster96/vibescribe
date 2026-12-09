@@ -46,6 +46,9 @@ class Segment:
     text: str
     level: float = 0.0  # loudness (RMS) of the track over the segment
     words: tuple[Word, ...] = ()
+    # Who said it, when the other side is told apart ("Speaker 2"). Empty
+    # means the track's own label: You, or Others.
+    speaker: str = ""
 
 
 @dataclass(frozen=True)
@@ -99,14 +102,16 @@ def merge_turns(
     others: list[Segment],
     pause: float = PARAGRAPH_PAUSE_SECONDS,
 ) -> list[Turn]:
-    """One list of turns in time order, consecutive segments of a side merged.
+    """One list of turns in time order, consecutive segments of a speaker merged.
 
-    When both sides talk at once, both turns are kept, ordered by start time.
-    A pause longer than ``pause`` within a turn starts a new paragraph.
+    The others' segments are labelled with their ``speaker`` if they have one,
+    or "Others". When two people talk at once, both turns are kept, ordered by
+    start time (you first on a tie). A pause longer than ``pause`` within a
+    turn starts a new paragraph.
     """
-    tagged = [(s, YOU) for s in you] + [(s, OTHERS) for s in others]
+    tagged = [(s, s.speaker or YOU) for s in you] + [(s, s.speaker or OTHERS) for s in others]
     tagged = [(s, who) for s, who in tagged if s.text.strip()]
-    tagged.sort(key=lambda t: (t[0].start, SPEAKERS.index(t[1])))
+    tagged.sort(key=lambda t: (t[0].start, t[1] != YOU))
     turns: list[Turn] = []
     for segment, who in tagged:
         text = " ".join(segment.text.split())
@@ -178,6 +183,44 @@ def parse_transcript(text: str) -> list[Turn] | None:
             i += 1
         turns.append(Turn(speaker, float(start), float(start), tuple(body)))
     return turns or None
+
+
+# A speaker's name can't be empty, span lines, or end in a colon (it would
+# end the header early); it's trimmed to this length.
+NAME_LIMIT = 40
+
+
+def speakers_in(text: str) -> list[str]:
+    """The speakers in a plain-text transcript, in order of first turn."""
+    turns = parse_transcript(text) or []
+    return list(dict.fromkeys(turn.speaker for turn in turns))
+
+
+def clean_name(name: str) -> str:
+    """A name as typed, made safe for a turn header ("" if nothing is left)."""
+    name = " ".join(name.split()).rstrip(":").strip()
+    return name[:NAME_LIMIT].strip()
+
+
+def rename_speakers(text: str, names: dict[str, str]) -> str:
+    """The transcript with speakers renamed (old name -> new name).
+
+    Giving two speakers the same name merges them: their back-to-back turns
+    become one. Names left out, or that are empty once cleaned, stay as they
+    were. Text that isn't a call transcript comes back unchanged.
+    """
+    turns = parse_transcript(text)
+    if turns is None:
+        return text
+    merged: list[Turn] = []
+    for turn in turns:
+        speaker = clean_name(names.get(turn.speaker, "")) or turn.speaker
+        if merged and merged[-1].speaker == speaker:
+            last = merged[-1]
+            merged[-1] = Turn(speaker, last.start, turn.end, last.paragraphs + turn.paragraphs)
+        else:
+            merged.append(Turn(speaker, turn.start, turn.end, turn.paragraphs))
+    return format_transcript(merged)
 
 
 def export_text(text: str, style: str, title: str = "") -> str:

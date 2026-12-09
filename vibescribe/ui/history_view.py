@@ -1,9 +1,10 @@
 """The Transcriptions list: newest first, grouped by day, searchable.
 
-Each transcription is a card. Its Copy and Delete buttons (and Export, on a
-call) show while the pointer is over it or it has keyboard focus. With a card
-focused, Up and Down move between cards, C or Enter copies, E exports a call,
-and Delete removes it. A call shows its first lines until it's expanded.
+Each transcription is a card. Its Copy and Delete buttons (and Rename speakers
+and Export, on a call) show while the pointer is over it or it has keyboard
+focus. With a card focused, Up and Down move between cards, C or Enter copies,
+R renames a call's speakers, E exports a call, and Delete removes it. A call
+shows its first lines until it's expanded.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ class _CardImages:
         self.copy = ImageTk.PhotoImage(icons.icon("copy", size, "#c4c4c4"))
         self.trash = ImageTk.PhotoImage(icons.icon("trash", size, "#c4c4c4"))
         self.export = ImageTk.PhotoImage(icons.icon("download", size, "#c4c4c4"))
+        self.rename = ImageTk.PhotoImage(icons.icon("people", size, "#c4c4c4"))
         self.check = ImageTk.PhotoImage(icons.icon("check", size, theme.LINK))
         self.hover = ImageTk.PhotoImage(
             icons.rounded_rect(*self.button, px(6), theme.SURFACE_HOVER)
@@ -51,6 +53,7 @@ class Card(tk.Canvas):
         on_export: Callable[[Entry], None],
         on_focus: Callable[[Card], None],
         on_move: Callable[[Card, int], None],
+        on_rename: Callable[[Entry], None] = lambda _e: None,
     ) -> None:
         super().__init__(parent, bg=theme.BG, bd=0, highlightthickness=0, takefocus=1, height=1)
         self.entry = entry
@@ -59,6 +62,7 @@ class Card(tk.Canvas):
         self._on_copy = on_copy
         self._on_delete = on_delete
         self._on_export = on_export
+        self._on_rename = on_rename
         self._expanded = False
         self._preview, self._hidden_lines = (
             call_preview(entry.text) if entry.is_call else (entry.text, 0)
@@ -87,7 +91,7 @@ class Card(tk.Canvas):
         self._buttons = {}
         actions = [("copy", images.copy), ("delete", images.trash)]
         if entry.is_call:
-            actions.insert(0, ("export", images.export))
+            actions[:0] = [("rename", images.rename), ("export", images.export)]
         for name, image in actions:
             hover = self.create_image(
                 0, 0, image=images.hover, anchor="nw", state="hidden", tags=(name, "action")
@@ -111,6 +115,7 @@ class Card(tk.Canvas):
                 pass
         if entry.is_call:
             self.bind("e", lambda _e: self._press("export"))
+            self.bind("r", lambda _e: self._press("rename"))
             self.bind("<space>", lambda _e: self.toggle_expanded())
         self.bind("<Up>", lambda _e: on_move(self, -1))
         self.bind("<Down>", lambda _e: on_move(self, 1))
@@ -134,7 +139,7 @@ class Card(tk.Canvas):
         bw, bh = self._images.button
         self.coords(self._meta, left, top + bh / 2)
         x = width - right + px(4)
-        for name in ("delete", "copy", "export"):
+        for name in ("delete", "copy", "export", "rename"):
             if name not in self._buttons:
                 continue
             hover, glyph = self._buttons[name]
@@ -194,6 +199,8 @@ class Card(tk.Canvas):
             self._show_copied()
         elif name == "export":
             self._on_export(self.entry)
+        elif name == "rename":
+            self._on_rename(self.entry)
         else:
             self._on_delete(self.entry)
 
@@ -221,6 +228,7 @@ class HistoryView(tk.Frame):
         on_delete: Callable[[Entry], None],
         on_clear: Callable[[], None],
         on_export: Callable[[Entry], None] = lambda _e: None,
+        on_rename: Callable[[Entry], None] = lambda _e: None,
     ) -> None:
         super().__init__(parent, bg=theme.BG)
         self._fonts = fonts
@@ -228,6 +236,7 @@ class HistoryView(tk.Frame):
         self._on_copy = on_copy
         self._on_delete = on_delete
         self._on_export = on_export
+        self._on_rename = on_rename
         self._entries: list[Entry] = []  # newest first
         self._cards: dict[str, Card] = {}
         self._extras: list[tk.Widget] = []  # day headings, drawn fresh each time
@@ -332,6 +341,21 @@ class HistoryView(tk.Frame):
         if had_focus:
             self._focus_index(position)
 
+    def replace(self, entry: Entry) -> None:
+        """Show a changed entry (the same id) in place, e.g. after renaming speakers."""
+        index = next((i for i, e in enumerate(self._entries) if e.id == entry.id), None)
+        if index is None:
+            return
+        self._entries[index] = entry
+        card = self._cards.pop(entry.id, None)
+        had_focus = card is not None and self.focus_get() is card
+        if card is not None:
+            card.destroy()
+        self._render()
+        new = self._cards.get(entry.id)
+        if had_focus and new is not None:
+            new.focus_set()
+
     def restore(self, entry: Entry) -> None:
         """Put back an entry removed a moment ago (Undo)."""
         if any(e.id == entry.id for e in self._entries):
@@ -408,6 +432,7 @@ class HistoryView(tk.Frame):
             on_copy=self._on_copy,
             on_delete=self._on_delete,
             on_export=self._on_export,
+            on_rename=self._on_rename,
             on_focus=self._see,
             on_move=self._move_focus,
         )

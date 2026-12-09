@@ -127,6 +127,14 @@ def _download(pen: _Pen) -> None:
     pen.line((5, 16), (5, 20), (19, 20), (19, 16))
 
 
+def _people(pen: _Pen) -> None:
+    """Two people: the speakers of a call."""
+    pen.circle(9, 8, 3.2)
+    pen.arc(9, 20, 6.5, 180, 360)
+    pen.arc(16.5, 7, 2.8, 270, 100)
+    pen.arc(16.5, 18, 5.5, 270, 360)
+
+
 def _stop(pen: _Pen) -> None:
     pen.rect(5, 5, 19, 19, 3, fill=True)
 
@@ -181,6 +189,7 @@ _ICONS: dict[str, tuple[Callable[[_Pen], None], float]] = {
     "speaker": (_speaker, 2.0),
     "call": (_call, 2.0),
     "download": (_download, 2.0),
+    "people": (_people, 2.0),
     "stop": (_stop, 2.0),
     "play": (_play, 1.5),
     "refresh": (_refresh, 2.0),

@@ -48,6 +48,8 @@ class Settings:
     restore_clipboard: bool = True
     # Keep transcriptions in history.jsonl between sessions.
     save_history: bool = True
+    # Call transcripts: tell the people on the other side apart (Speaker 1, 2...).
+    call_speakers: bool = True
     # Where the floating waveform was dragged to; None means bottom center.
     overlay_x: int | None = None
     overlay_y: int | None = None
@@ -75,6 +77,7 @@ class Settings:
         self.auto_paste = bool(self.auto_paste)
         self.restore_clipboard = bool(self.restore_clipboard)
         self.save_history = bool(self.save_history)
+        self.call_speakers = bool(self.call_speakers)
         if not _is_int(self.overlay_x) or not _is_int(self.overlay_y):
             self.overlay_x = self.overlay_y = None
         for name in ("mic_device_name", "speaker_device_name"):

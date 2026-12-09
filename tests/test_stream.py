@@ -219,3 +219,94 @@ def test_cloud_errors_say_whether_to_retry():
             with pytest.raises(cloud.CloudError) as info:
                 cloud.transcribe(np.zeros(RATE, np.float32), "http://x", "m", "k")
         assert info.value.retryable is retry, code
+
+
+# --- telling the others apart ---------------------------------------------------
+
+
+class TwoVoiceModel:
+    """Whisper stand-in: each chunk is two words, one per half, from two voices."""
+
+    def transcribe(self, audio, **kwargs):
+        half = audio.size / RATE / 2
+        seg = Seg(0.0, 2 * half, " First second.")
+        seg.words = [Word(0.1, half - 0.1, " First"), Word(half + 0.1, 2 * half - 0.1, " second.")]
+        return iter([seg]), None
+
+
+class Word:
+    def __init__(self, start, end, word):
+        self.start, self.end, self.word = start, end, word
+
+
+class LoudnessVoices:
+    """Speaker-model stand-in: quiet audio is one voice, loud audio another."""
+
+    def __init__(self):
+        self.clips = 0
+
+    def embed(self, clips):
+        self.clips += len(clips)
+        rms = [float(np.sqrt(np.mean(np.square(c)))) for c in clips]
+        return np.array([[1.0, 0.0] if r < 0.2 else [0.0, 1.0] for r in rms])
+
+
+def two_voices(first_loud, seconds=10):
+    """Half quiet (0.1), half loud (0.4), or the other way round."""
+    rng = np.random.default_rng(0)
+    half = int(seconds / 2 * RATE)
+    a, b = (0.4, 0.1) if first_loud else (0.1, 0.4)
+    return np.concatenate([rng.standard_normal(half) * a, rng.standard_normal(half) * b]).astype(
+        np.float32
+    )
+
+
+def test_others_are_labelled_consistently_across_chunks(t):
+    t._model = TwoVoiceModel()
+    voices = LoudnessVoices()
+    t._speaker_model = lambda: voices
+    stream = t.stream(tr.Request(speakers=True), tracks=2)
+    stream.add(1, Chunk(0.0, two_voices(first_loud=True)))  # loud, then quiet
+    stream.add(1, Chunk(10.0, two_voices(first_loud=False)))  # quiet, then loud
+    text = finish(stream)["text"]
+    # Speaker 1 is whoever spoke first (the loud voice), in both chunks.
+    assert text == (
+        "[00:00:00] Speaker 1:\nFirst\n\n"
+        "[00:00:05] Speaker 2:\nsecond. First\n\n"
+        "[00:00:15] Speaker 1:\nsecond."
+    )
+    assert voices.clips > 0
+
+
+def test_speakers_off_keeps_others(t):
+    t._model = TwoVoiceModel()
+    t._speaker_model = lambda: pytest.fail("not used when the setting is off")
+    stream = t.stream(tr.Request(speakers=False), tracks=2)
+    stream.add(1, Chunk(0.0, two_voices(first_loud=True)))
+    assert finish(stream)["text"] == "[00:00:00] Others:\nFirst second."
+
+
+def test_a_speaker_model_that_fails_leaves_others(t):
+    t._model = TwoVoiceModel()
+
+    def broken():
+        raise OSError("no internet for the first download")
+
+    t._speaker_model = broken
+    stream = t.stream(tr.Request(speakers=True), tracks=2)
+    stream.add(1, Chunk(0.0, two_voices(first_loud=True)))
+    stream.add(1, Chunk(10.0, two_voices(first_loud=False)))
+    assert finish(stream)["text"] == "[00:00:00] Others:\nFirst second. First second."
+
+
+def test_transcribe_again_labels_the_others_too(t):
+    t._model = TwoVoiceModel()
+    t._speaker_model = LoudnessVoices
+    request = tr.Request(
+        audio=np.zeros(0, np.float32), others_audio=two_voices(first_loud=False), speakers=True
+    )
+    done = threading.Event()
+    result = {}
+    t.transcribe(request, lambda text, err: (result.update(text=text, err=err), done.set()))
+    assert done.wait(5)
+    assert result["text"] == "[00:00:00] Speaker 1:\nFirst\n\n[00:00:05] Speaker 2:\nsecond."
