@@ -3,6 +3,7 @@ import sys
 import pytest
 
 from vibescribe.hotkeys import (
+    TAP_MAX_SECONDS,
     HotkeyError,
     HotkeyMatcher,
     captured_hotkey,
@@ -164,3 +165,125 @@ class TestComboHotkey:
         self.m.key_down("left ctrl")
         self.m.key_down("left shift")
         assert self.m.key_down("r") is None
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class TestToggleMode:
+    def make(self, hotkey="right ctrl"):
+        clock = FakeClock()
+        return HotkeyMatcher(hotkey, toggle=True, clock=clock), clock
+
+    def test_a_quick_tap_toggles_on_release(self):
+        m, clock = self.make()
+        assert m.key_down("right ctrl") == "arm"
+        clock.now += 0.08  # released before the hold delay: no start yet
+        assert m.key_up("right ctrl") == "toggle"
+        # Every tap toggles; the caller decides whether that starts or stops.
+        assert m.key_down("right ctrl") == "arm"
+        assert m.key_up("right ctrl") == "toggle"
+
+    def test_a_tap_after_the_hold_delay_still_toggles(self):
+        m, clock = self.make()
+        m.key_down("right ctrl")
+        assert m.hold_elapsed() == "start"  # recording starts while the key is down
+        clock.now += 0.3
+        assert m.key_up("right ctrl") == "toggle"  # a tap: it keeps recording
+
+    def test_holding_is_push_to_talk(self):
+        m, clock = self.make()
+        m.key_down("right ctrl")
+        assert m.hold_elapsed() == "start"
+        clock.now += TAP_MAX_SECONDS + 2
+        assert m.key_up("right ctrl") == "stop"
+
+    def test_a_shortcut_is_not_a_tap(self):
+        m, _ = self.make()
+        m.key_down("right ctrl")
+        assert m.key_down("c") is None  # within the hold delay
+        assert m.hold_elapsed() is None
+        assert m.key_up("c") is None
+        assert m.key_up("right ctrl") is None
+        # Back to idle afterwards.
+        m.key_down("right ctrl")
+        assert m.key_up("right ctrl") == "toggle"
+
+    def test_a_shortcut_after_the_hold_delay_cancels(self):
+        m, _ = self.make()
+        m.key_down("right ctrl")
+        m.hold_elapsed()
+        assert m.key_down("c") == "cancel"
+        assert m.key_up("c") is None
+        assert m.key_up("right ctrl") is None
+
+    def test_the_other_side_does_not_count(self):
+        m, _ = self.make()
+        assert m.key_down("left ctrl") is None
+        assert m.key_up("left ctrl") is None
+
+    def test_combo_starts_on_press(self):
+        m, clock = self.make("ctrl+shift+r")
+        m.key_down("left ctrl")
+        m.key_down("left shift")
+        assert m.key_down("r") == "start"
+        assert m.key_up("r") == "toggle"
+        m.key_up("left shift")
+        m.key_up("left ctrl")
+        m.key_down("left ctrl")
+        m.key_down("left shift")
+        assert m.key_down("r") == "start"
+        clock.now += TAP_MAX_SECONDS + 1
+        assert m.key_up("r") == "stop"
+
+    def test_modifiers_held(self):
+        m, _ = self.make()
+        assert not m.modifiers_held()
+        m.key_down("left shift")
+        assert m.modifiers_held()
+        m.key_up("left shift")
+        m.key_down("a")
+        assert not m.modifiers_held()
+
+    def test_a_held_hotkey_holds_typing_back_too(self):
+        m, _ = self.make("f9")
+        m.key_down("f9")  # held for push-to-talk: typing waits for its release
+        assert m.modifiers_held()
+        m.key_up("f9")
+        assert not m.modifiers_held()
+
+
+def test_listener_ignores_keys_sent_by_a_program_only_for_a_while():
+    # Live typing sends keys; a typed character that is the hotkey mustn't
+    # toggle the recording. Tools that remap keys send them the same way,
+    # so this only lasts as long as asked.
+    from vibescribe.hotkeys import HotkeyListener
+
+    listener = HotkeyListener("x", lambda: None, lambda: None, lambda: None, toggle=True)
+    assert not listener.ignores(injected=True)
+    listener.ignore_injected(5.0)
+    assert listener.ignores(injected=True)
+    assert not listener.ignores(injected=False)  # the real keyboard still works
+    listener.ignore_injected(-1.0)
+    assert not listener.ignores(injected=True)
+
+
+def test_changing_tap_mode_mid_press_keeps_the_press():
+    # A recording held with the key must still stop when the key is let go,
+    # even if tap mode was switched meanwhile.
+    from vibescribe.hotkeys import HotkeyListener
+
+    calls = []
+    listener = HotkeyListener(
+        "right ctrl", lambda: calls.append("start"), lambda: calls.append("stop"), lambda: None
+    )
+    listener._matcher.key_down("right ctrl")
+    listener._matcher.hold_elapsed()
+    listener.set_hotkey("right ctrl", toggle=True)
+    listener._dispatch(listener._matcher.key_up("right ctrl"))
+    assert calls == ["stop"]  # held past the tap time: push-to-talk ends

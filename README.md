@@ -61,12 +61,14 @@ You can also `pip install .` to get a `vibescribe` command.
 
 On Windows, turn on **Settings → Use NVIDIA GPU** to run the local model on an NVIDIA graphics card. The bigger the model, the more it helps. Timed on a 92-second recording, on a laptop with an i9-13900H CPU and an RTX 3050 laptop GPU (4 GB):
 
-| Model | CPU | GPU | GPU is |
-| --- | --- | --- | --- |
-| `base` | 3.9 s | 1.9 s | 2× faster |
-| `small` | 11.7 s | 3.9 s | 3× faster |
-| `turbo` | 40.6 s | 6.1 s | 6.6× faster |
-| `large-v3` | 67.5 s | 16.0 s | 4.2× faster |
+| Model | CPU | GPU | GPU is | GPU memory |
+| --- | --- | --- | --- | --- |
+| `base` | 3.9 s | 1.9 s | 2× faster | 0.4 GB |
+| `small` | 11.7 s | 3.9 s | 3× faster | 0.8 GB |
+| `turbo` | 40.6 s | 6.1 s | 6.6× faster | 1.9 GB |
+| `large-v3` | 67.5 s | 16.0 s | 4.2× faster | 3.6 GB |
+
+GPU memory is the most each model used on that GPU, including what CUDA itself takes. `tiny` needs about 0.3 GB and `medium` about 1.9 GB. **Settings → Model** shows these figures too.
 
 Times are for transcription only, after the model has loaded. The RTX 3050 is an entry-level card, so results on other GPUs will differ.
 
@@ -131,21 +133,36 @@ In the history list, Tab to a transcription and use ↑ and ↓ to move between 
 
 Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
 
+### Tap instead of hold
+
+For long dictation, turn on **Settings → Recording → Tap the key to start and stop**. Then tap Right Ctrl once to start recording, and tap it again to stop and transcribe. A tap is a press of the key alone shorter than half a second; Right Ctrl+C doesn't count. Holding the key still works as before: it records until you let go. A dictation started with a tap stops by itself after 30 seconds without speech, in case you forget the second tap; speaker recordings and calls don't.
+
+With tapping on, **Type the text while I speak** (experimental) types each part of a long dictation into the app as soon as it's transcribed: after each pause of a moment, or every few seconds if you talk without one, instead of all at once at the end. It types the text rather than pasting it, so your clipboard isn't touched. If you switch to another window while it's typing, it stops, and the rest is copied to the clipboard when you finish. Cancelling stops the typing but can't take back what's already typed. Calls are never typed. This needs tapping because while a key is held down, typed letters would turn into shortcuts (Ctrl+H, Ctrl+E…): if you hold the key instead, the text is typed when you let go. It works whether auto-paste is on or off. It's experimental: punctuation where one part meets the next may be off.
+
 ## Settings
 
-| Setting | What it does |
-| --- | --- |
-| Paste into the active app | Types the transcription where your cursor is, as well as copying it |
-| Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
-| Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
-| Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
-| Tell apart the people on the other side of a call (Windows) | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
-| Engine | **Local (offline)** or **Cloud API (your key)** |
-| Language | A specific language, or auto-detect |
-| Custom words | Names and terms Whisper should spell correctly |
-| Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
-| Use NVIDIA GPU (local, Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. See [GPU acceleration](#gpu-acceleration-nvidia) |
-| Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
+Settings (⚙) has a section for each group of settings, listed on the left. Every change applies right away.
+
+| Section | Setting | What it does |
+| --- | --- | --- |
+| General | Paste into the active app | Types the transcription where your cursor is, as well as copying it |
+| | Put back the clipboard | After pasting, puts back what you had copied before |
+| | Keep history | Saves transcriptions between sessions (see [Privacy](#privacy-and-offline-use)) |
+| | Start VibeScribe when I log in | Starts VibeScribe when you log in to Windows or macOS. It reads the setting from the system, so turning it off in Task Manager shows here too |
+| | Data folder | **Open** shows where settings, history, logs and models are kept |
+| Recording | Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
+| | Tap the key to start and stop | Tap to start and tap again to stop; holding the key still works. See [Tap instead of hold](#tap-instead-of-hold) |
+| | Type the text while I speak (experimental) | With tapping on: types each part of a long dictation as it's transcribed |
+| | Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
+| | Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
+| Calls (Windows) | Tell apart the people on the other side of a call | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
+| Transcription | Engine | **Local (offline)** or **Cloud API (your key)** |
+| | Language | A specific language, or auto-detect |
+| | Custom words | Names and terms Whisper should spell correctly |
+| Model (local) | Model | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower. The list shows each model's download size, how much graphics memory it needs on the GPU, and whether it's on this computer |
+| | Delete (🗑) | Deletes a downloaded model to free disk space. The model in use can't be deleted: pick another one first. A deleted model downloads again if you pick it later |
+| | Use NVIDIA GPU (Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. See [GPU acceleration](#gpu-acceleration-nvidia) |
+| Model (cloud) | Provider, URL, model, key | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
 Settings, transcription history (`history.jsonl`), logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
 

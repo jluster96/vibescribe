@@ -926,35 +926,138 @@ class ToggleSwitch(tk.Frame):
         command: Callable[[bool], None] | None = None,
         size: int = 36,
         font: tuple | None = None,
+        bg: str = theme.BG,
     ) -> None:
-        super().__init__(parent, bg=theme.BG)
+        super().__init__(parent, bg=bg)
         self.value = value
+        self.enabled = True
         self._command = command
-        self._on = ImageTk.PhotoImage(_load_toggle("toggle_on.png", size))
-        self._off = ImageTk.PhotoImage(_load_toggle("toggle_off.png", size))
+        on, off = _load_toggle("toggle_on.png", size), _load_toggle("toggle_off.png", size)
+        self._images = {
+            (True, True): ImageTk.PhotoImage(on),
+            (False, True): ImageTk.PhotoImage(off),
+            (True, False): ImageTk.PhotoImage(_faded(on)),
+            (False, False): ImageTk.PhotoImage(_faded(off)),
+        }
         self._button = tk.Button(
             self,
             image=self._current_image(),
             command=self.toggle,
             bd=0,
-            bg=theme.BG,
-            activebackground=theme.BG,
-            highlightthickness=0,
+            bg=bg,
+            activebackground=bg,
+            highlightthickness=1,
+            highlightbackground=bg,
+            highlightcolor=theme.ACCENT,
             cursor="hand2",
         )
         self._button.pack(side="left")
-        label = tk.Label(self, text=text, bg=theme.BG, fg=theme.TEXT, font=font, cursor="hand2")
-        label.pack(side="left", padx=(8, 0))
-        label.bind("<Button-1>", lambda _e: self.toggle())
+        self._label = tk.Label(self, text=text, bg=bg, fg=theme.TEXT, font=font, cursor="hand2")
+        self._label.pack(side="left", padx=(8, 0))
+        self._label.bind("<Button-1>", lambda _e: self.toggle())
 
     def _current_image(self) -> ImageTk.PhotoImage:
-        return self._on if self.value else self._off
+        return self._images[(self.value, self.enabled)]
 
     def toggle(self) -> None:
+        if not self.enabled:
+            return
         self.value = not self.value
         self._button.configure(image=self._current_image())
         if self._command:
             self._command(self.value)
+
+    def set_value(self, value: bool) -> None:
+        """Show ``value`` without calling the command."""
+        self.value = value
+        self._button.configure(image=self._current_image())
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        cursor = "hand2" if enabled else ""
+        self._button.configure(
+            image=self._current_image(), cursor=cursor, takefocus=1 if enabled else 0
+        )
+        self._label.configure(fg=theme.TEXT if enabled else theme.TEXT_DISABLED, cursor=cursor)
+
+
+def _faded(img: Image.Image) -> Image.Image:
+    """A disabled switch: the same image at a third of its opacity."""
+    faded = img.copy()
+    faded.putalpha(faded.getchannel("A").point(lambda a: a // 3))
+    return faded
+
+
+class SidebarItem(_CanvasControl):
+    """One section in the Settings sidebar: its name, and a hint under it.
+
+    The selected item has a tinted background and an accent bar on the left.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        label: str,
+        hint: str,
+        command: Callable[[], None],
+        width: int,
+        height: int,
+        font: tuple,
+        hint_font: tuple,
+        bg: str,
+        radius: int = 8,
+    ) -> None:
+        super().__init__(parent, width, height, bg)
+        self._box = (width, height)
+        self._radius = radius
+        self._command = command
+        self.selected = False
+        self._cache: dict[tuple, ImageTk.PhotoImage] = {}
+        self._bg_item = self.create_image(0, 0, anchor="nw")
+        pad = round(height * 0.24)
+        self._label = self.create_text(
+            pad, height * 0.36, text=label, font=font, anchor="w", fill=theme.TEXT
+        )
+        self._hint = self.create_text(
+            pad, height * 0.70, text=hint, font=hint_font, anchor="w", fill=theme.TEXT_FAINT
+        )
+        self.redraw()
+
+    def set_hint(self, hint: str) -> None:
+        self.itemconfigure(self._hint, text=hint)
+
+    def set_selected(self, selected: bool) -> None:
+        if selected != self.selected:
+            self.selected = selected
+            self.redraw()
+
+    def invoke(self) -> None:
+        if self.enabled:
+            self._command()
+
+    def redraw(self) -> None:
+        if self.selected:
+            fill = "#2f3b52"
+        elif self.pressed:
+            fill = "#333333"
+        elif self.hover:
+            fill = theme.CARD_HOVER
+        else:
+            fill = None
+        border = theme.ACCENT if self.focused else None
+        key = (fill, border, self.selected)
+        if key not in self._cache:
+            w, h = self._box
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            if fill or border:
+                img = icons.rounded_rect(w, h, self._radius, fill or self["bg"], border)
+            if self.selected:
+                bar = icons.rounded_rect(3, h - 2 * self._radius, 1.5, theme.ACCENT)
+                img.alpha_composite(bar, (0, self._radius))
+            self._cache[key] = ImageTk.PhotoImage(img)
+        self.itemconfigure(self._bg_item, image=self._cache[key])
+        strong = self.selected or self.hover
+        self.itemconfigure(self._label, fill=theme.TEXT_STRONG if strong else "#c8c8c8")
 
 
 def _load_toggle(name: str, size: int) -> Image.Image:

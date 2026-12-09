@@ -20,8 +20,9 @@ from vibescribe import levels
 WINDOW_SECONDS = 0.03
 # A pause must last at least this long to cut in.
 PAUSE_SECONDS = 0.35
-# Without a pause, the cut goes at the quietest window in this stretch before
-# the longest allowed chunk.
+# Without a pause, the cut goes at the quietest moment, this long, in this
+# stretch before the longest allowed chunk.
+GAP_SECONDS = 0.09
 FALLBACK_SEARCH_SECONDS = 5.0
 # Quiet means under the noise floor plus this share of the way to speech level.
 QUIET_SHARE = 0.15
@@ -34,6 +35,9 @@ class Chunk:
     start: float  # seconds from the start of the recording
     audio: np.ndarray
     rate: int = 16_000
+    # False if it was cut mid-speech, with no pause to cut in: its last
+    # sentence carries on in the next chunk.
+    pause_after: bool = True
 
     @property
     def end(self) -> float:
@@ -42,10 +46,16 @@ class Chunk:
 
 @dataclass(frozen=True)
 class ChunkSizes:
-    """How long chunks are: about ``target`` seconds, never over ``longest``."""
+    """How long chunks are: about ``target`` seconds, never over ``longest``.
+
+    With ``pause_cut``, a pause at least that long after some speech ends a
+    chunk straight away, however short: what was said before it is
+    transcribed while the speaker is quiet, not when they go on or stop.
+    """
 
     target: float
     longest: float
+    pause_cut: float | None = None
 
     @property
     def shortest(self) -> float:
@@ -54,6 +64,12 @@ class ChunkSizes:
 
 # Dictation: short chunks, so little is left to do when the key is released.
 DICTATION = ChunkSizes(target=8.0, longest=30.0)
+# Typed live as it's spoken: shorter still, and cut at every pause of a
+# moment, so text appears soon after each phrase. Whisper has a little less
+# to go on per chunk; the text before is passed as context.
+LIVE_TYPING = ChunkSizes(target=3.0, longest=5.0, pause_cut=0.6)
+# Speech before a pause, for ``pause_cut``: at least this much of it.
+PAUSE_CUT_MIN_SPEECH = 0.3
 # Calls: longer chunks give Whisper more context and mean fewer requests.
 CALL = ChunkSizes(target=25.0, longest=45.0)
 
@@ -79,12 +95,19 @@ def quiet_threshold(rms: np.ndarray) -> float:
     return max(QUIET_FLOOR, float(noise + QUIET_SHARE * (speech - noise)))
 
 
-def find_cut(
+def find_cut(audio: np.ndarray, rate: int, sizes: ChunkSizes) -> int | None:
+    """Where to end the next chunk of ``audio`` (a sample index), or None to wait."""
+    found = _find_cut(audio, rate, sizes)
+    return None if found is None else found[0]
+
+
+def _find_cut(
     audio: np.ndarray,
     rate: int,
     sizes: ChunkSizes,
-) -> int | None:
-    """Where to end the next chunk of ``audio`` (a sample index), or None to wait.
+) -> tuple[int, bool] | None:
+    """Where to end the next chunk of ``audio`` (a sample index) and whether
+    that's in a pause, or None to wait.
 
     Cuts in the middle of a pause: the last one between ``sizes.shortest``
     and ``sizes.target`` seconds, or else the first one after. With no pause
@@ -95,6 +118,10 @@ def find_cut(
     seconds only, and while a pause that could still be the one to cut in
     hasn't ended, it waits.
     """
+    if sizes.pause_cut is not None:
+        cut = _cut_at_pause_so_far(audio, rate, sizes.pause_cut)
+        if cut is not None:
+            return cut, True
     if audio.size < sizes.target * rate:
         return None
     window = max(1, int(WINDOW_SECONDS * rate))
@@ -126,13 +153,46 @@ def find_cut(
     before = [m for m in pauses if m <= target]
     best = before[-1] if before else (pauses[0] if pauses else None)
     if best is not None:
-        return best * window + window // 2
+        return best * window + window // 2, True
     if audio.size < sizes.longest * rate:
         return None
     limit = int(sizes.longest * rate) // window
     lo = max(first, limit - int(FALLBACK_SEARCH_SECONDS * rate) // window)
-    quietest = lo + int(np.argmin(rms[lo:limit])) if limit > lo else limit
-    return quietest * window + window // 2
+    if limit <= lo:
+        return limit * window + window // 2, False
+    # The quietest stretch of a few windows, not one: a gap between words, not
+    # the moment of silence inside a "t" or a "k".
+    span = max(1, int(round(GAP_SECONDS / WINDOW_SECONDS)))
+    stretch = rms[lo:limit]
+    if stretch.size >= span:
+        # Only whole spans ("valid"): padding past the ends would look like quiet.
+        smooth = np.convolve(stretch, np.ones(span) / span, mode="valid")
+        quietest = lo + int(np.argmin(smooth)) + span // 2
+    else:
+        quietest = lo + int(np.argmin(stretch))
+    return quietest * window + window // 2, False
+
+
+def _cut_at_pause_so_far(audio: np.ndarray, rate: int, pause: float) -> int | None:
+    """Where to cut if ``audio`` ends in a pause at least ``pause`` seconds long
+    that follows speech: in that pause, so the next chunk starts at its end."""
+    window = max(1, int(WINDOW_SECONDS * rate))
+    rms = window_levels(audio, window)
+    needed = int(round(pause / WINDOW_SECONDS))
+    if rms.size <= needed:
+        return None
+    quiet = rms < quiet_threshold(rms)
+    if not quiet[-needed:].all():
+        return None
+    run_start = rms.size - needed
+    while run_start > 0 and quiet[run_start - 1]:
+        run_start -= 1
+    # Speech before it, loud enough to be speech (as is_silent has it), not a click.
+    loud = np.array([levels.normalize(float(r)) >= levels.SILENCE for r in rms[:run_start]])
+    if loud.sum() * WINDOW_SECONDS < PAUSE_CUT_MIN_SPEECH:
+        return None
+    # Halfway into the part of the pause that's here: some quiet on both sides.
+    return (run_start + needed // 2) * window
 
 
 class Chunker:
@@ -154,8 +214,8 @@ class Chunker:
         if block.size:
             self._buffer = np.concatenate([self._buffer, block.astype(np.float32, copy=False)])
         chunks = []
-        while (cut := find_cut(self._buffer, self.rate, self.sizes)) is not None:
-            chunks.append(self._take(cut))
+        while (found := _find_cut(self._buffer, self.rate, self.sizes)) is not None:
+            chunks.append(self._take(*found))
         return chunks
 
     def flush(self) -> Chunk | None:
@@ -164,9 +224,9 @@ class Chunker:
             return None
         return self._take(self._buffer.size)
 
-    def _take(self, cut: int) -> Chunk:
+    def _take(self, cut: int, pause_after: bool = True) -> Chunk:
         cut = max(1, min(cut, self._buffer.size))
-        chunk = Chunk(self._start / self.rate, self._buffer[:cut].copy(), self.rate)
+        chunk = Chunk(self._start / self.rate, self._buffer[:cut].copy(), self.rate, pause_after)
         self._buffer = self._buffer[cut:].copy()
         self._start += cut
         return chunk

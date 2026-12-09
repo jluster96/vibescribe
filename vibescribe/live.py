@@ -80,8 +80,11 @@ class TrackStore:
 class StoredChunk:
     """A chunk of a live recording that reads its audio from the track when needed."""
 
-    def __init__(self, store: TrackStore, start: int, end: int, rate: int) -> None:
+    def __init__(
+        self, store: TrackStore, start: int, end: int, rate: int, pause_after: bool = True
+    ) -> None:
         self._store = store
+        self.pause_after = pause_after
         self._range = (start, end)
         self.rate = rate
         self.start = start / rate
@@ -103,6 +106,7 @@ class LiveRecording:
         self.transcribed = 0.0  # seconds done, from the stream's progress
         self.duration = 0.0  # seconds recorded, once finished
         self.job: int | None = None  # the window's job id, once finished
+        self.typer = None  # the window's LiveTyper, if its text is typed as it comes
 
     def pump(self) -> None:
         """Hand on what has been recorded since the last pump."""
@@ -141,5 +145,6 @@ class LiveRecording:
     def _send(self, track: int, chunk) -> None:  # noqa: ANN001
         # The chunker's copy is dropped here; the queued chunk reads from the store.
         start = int(round(chunk.start * chunk.rate))
-        stored = StoredChunk(self._stores[track], start, start + chunk.audio.size, chunk.rate)
+        end = start + chunk.audio.size
+        stored = StoredChunk(self._stores[track], start, end, chunk.rate, chunk.pause_after)
         self.stream.add(track, stored)

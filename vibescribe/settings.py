@@ -29,6 +29,11 @@ _LEGACY_SPEAKER_PREFIX = "System audio: "
 @dataclass
 class Settings:
     hotkey: str = DEFAULT_HOTKEY
+    # Off: hold the hotkey while talking. On: also tap it to start and again to stop
+    # (holding still records until it's let go).
+    toggle_mode: bool = False
+    # Experimental, tapped dictations only: type each chunk into the app while still talking.
+    live_typing: bool = False
     auto_paste: bool = True
     model: str = DEFAULT_MODEL
     language: str = DEFAULT_LANGUAGE
@@ -78,6 +83,8 @@ class Settings:
         if self.language not in LANGUAGES:
             self.language = defaults.language
         self.auto_paste = bool(self.auto_paste)
+        self.toggle_mode = bool(self.toggle_mode)
+        self.live_typing = bool(self.live_typing)
         self.restore_clipboard = bool(self.restore_clipboard)
         self.save_history = bool(self.save_history)
         self.call_speakers = bool(self.call_speakers)

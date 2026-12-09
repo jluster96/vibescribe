@@ -193,8 +193,9 @@ def apply_theme(root: tk.Tk) -> str:
     root.option_add("*TCombobox*Listbox*selectBackground", ACCENT)
     root.option_add("*TCombobox*Listbox*selectForeground", TEXT)
 
-    style.configure("TRadiobutton", background=BG, foreground=TEXT, indicatorcolor=SURFACE)
-    style.map("TRadiobutton", background=[("active", BG)], indicatorcolor=[("selected", ACCENT)])
+    style.configure("TRadiobutton", background=BG, foreground=TEXT)
+    style.map("TRadiobutton", background=[("active", BG)])
+    _radio_indicator(root, style)
     # Dropdown lists still use ttk's scrollbar; the history list draws its own.
     style.configure(
         "Vertical.TScrollbar",
@@ -208,3 +209,58 @@ def apply_theme(root: tk.Tk) -> str:
         width=8,
     )
     return family
+
+
+def _radio_indicator(root: tk.Tk, style: ttk.Style) -> None:
+    """Radio buttons with smooth circles: clam's indicator is jagged and, on a dark
+    background, its empty circle looks filled in."""
+    from PIL import ImageTk
+
+    from vibescribe.ui import icons
+
+    if "Dot.indicator" in style.element_names():
+        return
+    scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+    size, gap = round(15 * scale), round(7 * scale)
+
+    def image(selected: bool, enabled: bool = True) -> ImageTk.PhotoImage:
+        return ImageTk.PhotoImage(icons.radio_dot(size, gap, selected, enabled), master=root)
+
+    images = {
+        "off": image(False),
+        "on": image(True),
+        "off_disabled": image(False, False),
+        "on_disabled": image(True, False),
+    }
+    root._radio_images = images  # Tk keeps only a name: hold on to the images
+    style.element_create(
+        "Dot.indicator",
+        "image",
+        images["off"],
+        ("disabled", "selected", images["on_disabled"]),
+        ("disabled", images["off_disabled"]),
+        ("selected", images["on"]),
+        sticky="",
+    )
+    style.layout(
+        "TRadiobutton",
+        [
+            (
+                "Radiobutton.padding",
+                {
+                    "sticky": "nswe",
+                    "children": [
+                        ("Dot.indicator", {"side": "left", "sticky": ""}),
+                        (
+                            "Radiobutton.focus",
+                            {
+                                "side": "left",
+                                "sticky": "",
+                                "children": [("Radiobutton.label", {"sticky": "nswe"})],
+                            },
+                        ),
+                    ],
+                },
+            )
+        ],
+    )

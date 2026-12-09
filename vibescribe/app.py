@@ -11,7 +11,7 @@ from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from vibescribe import __version__, engines
+from vibescribe import __version__, engines, startup
 from vibescribe import settings as settings_store
 from vibescribe.paths import app_data_dir, store_python_data_dirs
 
@@ -95,6 +95,10 @@ def main() -> None:
         # Don't download a model: the check must not depend on Hugging Face
         # being reachable. _smoke_check() covers what loading would exercise.
         settings = replace(settings, engine=engines.CloudEngine.id)
+    elif getattr(sys, "frozen", False):
+        # Start at login may point at where the app was when it was turned on.
+        # Only the packaged app does this, so running from source doesn't take it over.
+        startup.refresh()
 
     root = tk.Tk()
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)

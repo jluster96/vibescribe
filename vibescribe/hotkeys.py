@@ -16,6 +16,7 @@ import contextlib
 import logging
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable
 
 log = logging.getLogger(__name__)
@@ -38,6 +39,13 @@ DEFAULT_HOTKEY = default_hotkey()
 # keeps shortcuts like Right Ctrl+C working: pressing C within the delay
 # cancels instead of recording.
 HOLD_DELAY_SECONDS = 0.15
+# Toggle mode: a press of the hotkey up to this long is a tap, which starts or
+# stops a recording. Held longer, it's push-to-talk: recording until released.
+TAP_MAX_SECONDS = 0.5
+# A dictation started with a tap stops by itself after this long without
+# speech, in case the second tap is forgotten. (Speaker recordings and calls
+# aren't stopped: they can be quiet for a while.)
+PAUSE_STOP_SECONDS = 30.0
 
 _SIDED = ("ctrl", "alt", "shift", "win")
 MODIFIER_GROUPS: dict[str, frozenset[str]] = {
@@ -148,13 +156,29 @@ class HotkeyMatcher:
     - ``"stop"``: hotkey released; stop recording and transcribe.
     - ``"cancel"``: another key was pressed during a modifier-only hold;
       discard the recording.
+
+    With ``toggle`` the hotkey can also be tapped. Pressing it gives
+    ``"arm"`` and ``"start"`` as above (straight away for a hotkey with a
+    non-modifier key), whether or not a recording is running: the caller starts
+    one if none is. Releasing it gives ``"toggle"`` if it was a tap (up to
+    ``TAP_MAX_SECONDS``), which starts or stops a recording, and ``"stop"`` if
+    it was held longer, as in push-to-talk. Another key pressed before the
+    hold delay makes it a shortcut, ignored; after it, ``"cancel"``.
     """
 
     IDLE, ARMED, ACTIVE, WAIT_RELEASE = "idle", "armed", "active", "wait_release"
 
-    def __init__(self, hotkey: str) -> None:
+    def __init__(
+        self,
+        hotkey: str,
+        toggle: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.tokens = parse_hotkey(hotkey)
         self.modifier_only = is_modifier_only(self.tokens)
+        self.toggle = toggle
+        self._clock = clock
+        self._pressed_at = 0.0
         self.pressed: set[str] = set()
         self.state = self.IDLE
 
@@ -168,10 +192,17 @@ class HotkeyMatcher:
     def _is_hotkey_key(self, name: str) -> bool:
         return any(_satisfies(name, t) for t in self.tokens)
 
+    def modifiers_held(self) -> bool:
+        """Whether a modifier key is down, so typed text would turn into shortcuts,
+        or a key of the hotkey, held for push-to-talk: text waits for its release."""
+        return any(p in MODIFIERS or self._is_hotkey_key(p) for p in self.pressed)
+
     def key_down(self, name: str) -> str | None:
         if name in self.pressed:  # auto-repeat
             return None
         self.pressed.add(name)
+        if self.toggle:
+            return self._toggle_down(name)
 
         if self.state == self.IDLE:
             if self._matches():
@@ -190,8 +221,28 @@ class HotkeyMatcher:
             return "cancel"
         return None
 
+    def _toggle_down(self, name: str) -> str | None:
+        if self.state == self.IDLE:
+            if not self._matches():
+                return None
+            self._pressed_at = self._clock()
+            if self.modifier_only:
+                self.state = self.ARMED
+                return "arm"
+            self.state = self.ACTIVE
+            return "start"
+        if self.state == self.ARMED:
+            self.state = self.WAIT_RELEASE  # another key joined: a shortcut
+            return None
+        if self.state == self.ACTIVE and self.modifier_only and not self._is_hotkey_key(name):
+            self.state = self.WAIT_RELEASE
+            return "cancel"
+        return None
+
     def key_up(self, name: str) -> str | None:
         self.pressed.discard(name)
+        if self.toggle:
+            return self._toggle_up(name)
         action = None
         if self.state == self.ACTIVE and self._is_hotkey_key(name):
             self.state = self.WAIT_RELEASE
@@ -202,11 +253,27 @@ class HotkeyMatcher:
             self.state = self.IDLE
         return action
 
+    def _toggle_up(self, name: str) -> str | None:
+        action = None
+        if self.state in (self.ARMED, self.ACTIVE) and self._is_hotkey_key(name):
+            self.state = self.WAIT_RELEASE
+            tap = self._clock() - self._pressed_at <= TAP_MAX_SECONDS
+            action = "toggle" if tap else "stop"
+        if self.state == self.WAIT_RELEASE and not self.pressed:
+            self.state = self.IDLE
+        return action
+
     def hold_elapsed(self) -> str | None:
         if self.state == self.ARMED and self._matches():
             self.state = self.ACTIVE
             return "start"
         return None
+
+    def carry_over(self, other: HotkeyMatcher) -> None:
+        """Take over the keys held and the press in progress from ``other``."""
+        self.pressed = set(other.pressed)
+        self.state = other.state
+        self._pressed_at = other._pressed_at
 
     def reset(self) -> None:
         self.pressed.clear()
@@ -317,7 +384,8 @@ def accessibility_trusted(prompt: bool = False) -> bool:
 
 
 class HotkeyListener:
-    """Listens globally and calls ``on_start`` / ``on_stop`` / ``on_cancel``.
+    """Listens globally and calls ``on_start`` / ``on_stop`` / ``on_cancel``,
+    or ``on_toggle`` in toggle mode.
 
     Callbacks run on the listener thread; they must hand work to the UI thread.
     """
@@ -328,13 +396,22 @@ class HotkeyListener:
         on_start: Callable[[], None],
         on_stop: Callable[[], None],
         on_cancel: Callable[[], None],
+        on_toggle: Callable[[], None] = lambda: None,
+        toggle: bool = False,
     ) -> None:
-        self._matcher = HotkeyMatcher(hotkey)
-        self._callbacks = {"start": on_start, "stop": on_stop, "cancel": on_cancel}
+        self._matcher = HotkeyMatcher(hotkey, toggle)
+        self._callbacks = {
+            "start": on_start,
+            "stop": on_stop,
+            "cancel": on_cancel,
+            "toggle": on_toggle,
+        }
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
         self._listener = None
         self._paused = False
+        # Until when key events sent by a program (not the keyboard) are ignored.
+        self._ignore_injected_until = 0.0
 
     def start(self) -> None:
         """Start listening. Call on the main thread."""
@@ -345,16 +422,38 @@ class HotkeyListener:
         self._listener.daemon = True
         self._listener.start()
 
+    def ignore_injected(self, seconds: float) -> None:
+        """Ignore key events sent by a program for the next ``seconds``, such as our own typing.
+
+        Only for a while: tools that remap keys (AutoHotkey, say) send them the
+        same way, and their hotkey must keep working.
+        """
+        self._ignore_injected_until = time.monotonic() + seconds
+
+    def ignores(self, injected: bool) -> bool:
+        return injected and time.monotonic() < self._ignore_injected_until
+
     def stop(self) -> None:
         self._cancel_timer()
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
 
-    def set_hotkey(self, hotkey: str) -> None:
+    def set_hotkey(self, hotkey: str, toggle: bool | None = None) -> None:
         with self._lock:
             self._cancel_timer()
-            self._matcher = HotkeyMatcher(hotkey)
+            old = self._matcher
+            toggle = old.toggle if toggle is None else toggle
+            self._matcher = HotkeyMatcher(hotkey, toggle)
+            if self._matcher.tokens == old.tokens:
+                # Only tap mode changed: a press going on (holding a recording)
+                # still ends with its release.
+                self._matcher.carry_over(old)
+
+    def modifiers_held(self) -> bool:
+        """Whether a modifier key is down right now, as far as the listener has seen."""
+        with self._lock:
+            return self._matcher.modifiers_held()
 
     def pause(self) -> None:
         """Ignore key events (e.g. while the user records a new hotkey)."""
@@ -387,7 +486,9 @@ class HotkeyListener:
             except Exception:
                 log.exception("Hotkey callback %r failed", action)
 
-    def _handle(self, key, down: bool) -> None:  # noqa: ANN001
+    def _handle(self, key, down: bool, injected: bool = False) -> None:  # noqa: ANN001
+        if self.ignores(injected):
+            return
         name = key_name(key)
         if name is None:
             return
@@ -397,11 +498,12 @@ class HotkeyListener:
             action = self._matcher.key_down(name) if down else self._matcher.key_up(name)
             self._dispatch(action)
 
-    def _on_press(self, key) -> None:  # noqa: ANN001
-        self._handle(key, down=True)
+    # pynput 1.8+ says whether an event was sent by a program (Windows, macOS).
+    def _on_press(self, key, injected: bool = False) -> None:  # noqa: ANN001
+        self._handle(key, down=True, injected=injected)
 
-    def _on_release(self, key) -> None:  # noqa: ANN001
-        self._handle(key, down=False)
+    def _on_release(self, key, injected: bool = False) -> None:  # noqa: ANN001
+        self._handle(key, down=False, injected=injected)
 
     def _on_hold_elapsed(self) -> None:
         with self._lock:
