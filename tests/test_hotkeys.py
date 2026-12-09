@@ -250,6 +250,13 @@ class TestToggleMode:
         m.key_down("a")
         assert not m.modifiers_held()
 
+    def test_a_held_hotkey_holds_typing_back_too(self):
+        m, _ = self.make("f9")
+        m.key_down("f9")  # held for push-to-talk: typing waits for its release
+        assert m.modifiers_held()
+        m.key_up("f9")
+        assert not m.modifiers_held()
+
 
 def test_listener_ignores_keys_sent_by_a_program_only_for_a_while():
     # Live typing sends keys; a typed character that is the hotkey mustn't

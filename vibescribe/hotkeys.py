@@ -193,8 +193,9 @@ class HotkeyMatcher:
         return any(_satisfies(name, t) for t in self.tokens)
 
     def modifiers_held(self) -> bool:
-        """Whether a modifier key is down, so typed text would turn into shortcuts."""
-        return any(p in MODIFIERS for p in self.pressed)
+        """Whether a modifier key is down, so typed text would turn into shortcuts,
+        or a key of the hotkey, held for push-to-talk: text waits for its release."""
+        return any(p in MODIFIERS or self._is_hotkey_key(p) for p in self.pressed)
 
     def key_down(self, name: str) -> str | None:
         if name in self.pressed:  # auto-repeat
