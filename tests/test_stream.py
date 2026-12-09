@@ -65,6 +65,22 @@ def test_dictation_chunks_join_in_order_with_context(t):
     assert progress == [8.0, 14.0]
 
 
+def test_a_stream_keeps_the_model_its_first_chunk_used(t):
+    first, second = ChunkModel(), ChunkModel()
+    t._model, t._model_name = first, "base"
+    stream = t.stream(tr.Request())
+    stream.add(0, Chunk(0.0, loud(8)))
+
+    def switch():  # another model picked in Settings mid-recording
+        t._model, t._model_name = second, "small"
+
+    t._put(("run", switch))
+    stream.add(0, Chunk(8.0, loud(8)))
+    assert finish(stream)["text"] == "part 1. part 2."
+    assert len(first.prompts) == 2 and second.prompts == []
+    assert stream.model_name == "base"
+
+
 def test_silent_chunks_are_not_sent(t):
     t._model = ChunkModel()
     stream = t.stream(tr.Request())

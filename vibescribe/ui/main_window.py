@@ -779,6 +779,8 @@ class MainWindow:
     def _finish_live(self, live: LiveRecording, paste: bool) -> None:
         """Wait for the stream's last chunks, then use its transcript like any other."""
         meta = self._meta(live.duration, is_call=live.stream.is_call)
+        if live.stream.model_name:
+            meta["model"] = live.stream.model_name  # the one its chunks used
         job = self._start_job()
         live.job = job
         self._streams[job] = live.stream

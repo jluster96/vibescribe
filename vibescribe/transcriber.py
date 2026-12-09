@@ -134,6 +134,11 @@ class Stream:
         self._tracks = [_Track() for _ in range(tracks)]
         self._on_progress = on_progress or (lambda _seconds: None)
         self.cancelled = False
+        # The local model the first chunk used. Later chunks use it too, even if
+        # another model is picked in Settings mid-recording; that one is for the
+        # next recording.
+        self.model = None
+        self.model_name: str | None = None
 
     def add(self, track: int, chunk: Chunk) -> None:
         self._transcriber._put(("run", lambda: self._run_chunk(track, chunk)))
@@ -168,12 +173,14 @@ class Stream:
     def _transcribe(self, state: _Track, chunk: Chunk) -> None:
         t, request = self._transcriber, self.request
         prompt = context_prompt(request.vocabulary, state.context)
+        if request.engine != "cloud" and self.model is None:
+            self.model, self.model_name = t._loaded_model(), t.model_name
         for delay in (*RETRY_DELAYS, None):
             try:
                 if self.is_call:
-                    found = t._call_segments(request, chunk.audio, prompt)
+                    found = t._call_segments(request, chunk.audio, prompt, self.model)
                 else:
-                    text = t._text(request, chunk.audio, prompt)
+                    text = t._text(request, chunk.audio, prompt, self.model)
                 break
             except cloud.CloudError as exc:
                 if not exc.retryable or delay is None or self.cancelled:
@@ -318,8 +325,17 @@ class Transcriber:
     def _transcribe_local(self, request: Request) -> str:
         return self._text(request, request.audio)
 
-    def _text(self, request: Request, audio: np.ndarray, prompt: str | None = None) -> str:
-        """The text of a dictation (or a chunk of one). ``prompt`` defaults to the vocabulary."""
+    def _text(
+        self,
+        request: Request,
+        audio: np.ndarray,
+        prompt: str | None = None,
+        model=None,  # noqa: ANN001
+    ) -> str:
+        """The text of a dictation (or a chunk of one).
+
+        ``prompt`` defaults to the vocabulary, ``model`` to the loaded one.
+        """
         prompt = prompt if prompt is not None else request.vocabulary.strip() or None
         if request.engine == "cloud":
             return cloud.transcribe(
@@ -330,7 +346,7 @@ class Transcriber:
                 language=whisper_language(request.language),
                 prompt=prompt,
             )
-        model = self._loaded_model()
+        model = model or self._loaded_model()
         options = {**self._local_options(request), "initial_prompt": prompt}
         segments, _ = model.transcribe(audio, **options)
         return "".join(segment.text for segment in segments).strip()
@@ -352,22 +368,32 @@ class Transcriber:
         return calls.transcript(found[0], found[1])
 
     def _call_segments(
-        self, request: Request, audio: np.ndarray, prompt: str | None = None
+        self,
+        request: Request,
+        audio: np.ndarray,
+        prompt: str | None = None,
+        model=None,  # noqa: ANN001
     ) -> list[calls.Segment]:
         """One call track's segments, split at long pauses and with their loudness."""
         # Split first, so the other side's replies fall between the pieces.
         pieces = [
-            p for s in self._segments(request, audio, prompt) for p in calls.split_at_pauses(s)
+            p
+            for s in self._segments(request, audio, prompt, model)
+            for p in calls.split_at_pauses(s)
         ]
         return [replace(p, level=calls.segment_level(audio, p.start, p.end)) for p in pieces]
 
     def _segments(
-        self, request: Request, audio: np.ndarray, prompt: str | None = None
+        self,
+        request: Request,
+        audio: np.ndarray,
+        prompt: str | None = None,
+        model=None,  # noqa: ANN001
     ) -> list[calls.Segment]:
         """Timestamped segments of one track, with word times where available."""
         prompt = prompt if prompt is not None else request.vocabulary.strip() or None
         if request.engine != "cloud":
-            model = self._loaded_model()
+            model = model or self._loaded_model()
             options = {
                 **self._local_options(request),
                 "initial_prompt": prompt,
