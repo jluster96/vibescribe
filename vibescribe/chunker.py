@@ -42,10 +42,16 @@ class Chunk:
 
 @dataclass(frozen=True)
 class ChunkSizes:
-    """How long chunks are: about ``target`` seconds, never over ``longest``."""
+    """How long chunks are: about ``target`` seconds, never over ``longest``.
+
+    With ``pause_cut``, a pause at least that long after some speech ends a
+    chunk straight away, however short: what was said before it is
+    transcribed while the speaker is quiet, not when they go on or stop.
+    """
 
     target: float
     longest: float
+    pause_cut: float | None = None
 
     @property
     def shortest(self) -> float:
@@ -54,9 +60,12 @@ class ChunkSizes:
 
 # Dictation: short chunks, so little is left to do when the key is released.
 DICTATION = ChunkSizes(target=8.0, longest=30.0)
-# Typed live as it's spoken: shorter still, so text appears sooner. Whisper
-# has a little less to go on per chunk; the text before is passed as context.
-LIVE_TYPING = ChunkSizes(target=4.0, longest=15.0)
+# Typed live as it's spoken: shorter still, and cut at every pause of a
+# moment, so text appears soon after each phrase. Whisper has a little less
+# to go on per chunk; the text before is passed as context.
+LIVE_TYPING = ChunkSizes(target=4.0, longest=15.0, pause_cut=0.6)
+# Speech before a pause, for ``pause_cut``: at least this much of it.
+PAUSE_CUT_MIN_SPEECH = 0.3
 # Calls: longer chunks give Whisper more context and mean fewer requests.
 CALL = ChunkSizes(target=25.0, longest=45.0)
 
@@ -98,6 +107,10 @@ def find_cut(
     seconds only, and while a pause that could still be the one to cut in
     hasn't ended, it waits.
     """
+    if sizes.pause_cut is not None:
+        cut = _cut_at_pause_so_far(audio, rate, sizes.pause_cut)
+        if cut is not None:
+            return cut
     if audio.size < sizes.target * rate:
         return None
     window = max(1, int(WINDOW_SECONDS * rate))
@@ -136,6 +149,28 @@ def find_cut(
     lo = max(first, limit - int(FALLBACK_SEARCH_SECONDS * rate) // window)
     quietest = lo + int(np.argmin(rms[lo:limit])) if limit > lo else limit
     return quietest * window + window // 2
+
+
+def _cut_at_pause_so_far(audio: np.ndarray, rate: int, pause: float) -> int | None:
+    """Where to cut if ``audio`` ends in a pause at least ``pause`` seconds long
+    that follows speech: in that pause, so the next chunk starts at its end."""
+    window = max(1, int(WINDOW_SECONDS * rate))
+    rms = window_levels(audio, window)
+    needed = int(round(pause / WINDOW_SECONDS))
+    if rms.size <= needed:
+        return None
+    quiet = rms < quiet_threshold(rms)
+    if not quiet[-needed:].all():
+        return None
+    run_start = rms.size - needed
+    while run_start > 0 and quiet[run_start - 1]:
+        run_start -= 1
+    # Speech before it, loud enough to be speech (as is_silent has it), not a click.
+    loud = np.array([levels.normalize(float(r)) >= levels.SILENCE for r in rms[:run_start]])
+    if loud.sum() * WINDOW_SECONDS < PAUSE_CUT_MIN_SPEECH:
+        return None
+    # Halfway into the part of the pause that's here: some quiet on both sides.
+    return (run_start + needed // 2) * window
 
 
 class Chunker:

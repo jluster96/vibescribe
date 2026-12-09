@@ -200,3 +200,31 @@ def test_live_typing_chunks_end_sooner():
         assert in_a_pause(first.end, pauses)
         assert sizes.shortest <= first.end <= latest
     assert LIVE_TYPING.target < DICTATION.target
+
+
+def test_live_typing_cuts_at_a_pause_however_short_the_chunk():
+    # One short sentence, then quiet: it's handed on while the speaker is
+    # quiet, not when they go on or stop.
+    audio, pauses = talk([("p", 0.4), ("s", 1.5), ("p", 2.0)])
+    chunker = Chunker(LIVE_TYPING)
+    chunks = []
+    for i in range(0, audio.size, RATE // 10):
+        chunks += chunker.feed(audio[i : i + RATE // 10])
+        if chunks:
+            break
+    assert len(chunks) == 1
+    assert in_a_pause(chunks[0].end, pauses) and chunks[0].end > 1.9
+    # Found about as soon as the pause is long enough.
+    assert (i + RATE // 10) / RATE <= 1.9 + LIVE_TYPING.pause_cut + 0.2
+    # The quiet that follows isn't cut again on its own.
+    assert chunker.feed(pause(3.0)) == []
+
+
+def test_live_typing_waits_through_short_pauses_between_words():
+    audio, _ = talk([("s", 1.0), ("p", 0.3), ("s", 1.0), ("p", 0.3), ("s", 0.5)])
+    assert Chunker(LIVE_TYPING).feed(audio) == []
+
+
+def test_without_pause_cut_a_short_sentence_waits():
+    audio, _ = talk([("s", 1.5), ("p", 2.0)])
+    assert Chunker(DICTATION).feed(audio) == []
