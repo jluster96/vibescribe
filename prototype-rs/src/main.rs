@@ -350,8 +350,12 @@ fn paste(text: &str) -> Result<()> {
     enigo.key(modifier, Direction::Release)?;
 
     std::thread::sleep(Duration::from_millis(500));
+    // Only if it still holds the transcription: something copied during the
+    // wait stays.
     if let Some(previous) = previous {
-        clipboard.set_text(previous)?;
+        if clipboard.get_text().ok().as_deref() == Some(text) {
+            clipboard.set_text(previous)?;
+        }
     }
     Ok(())
 }
