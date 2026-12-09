@@ -59,7 +59,18 @@ You can also `pip install .` to get a `vibescribe` command.
 
 ### GPU acceleration (NVIDIA)
 
-On Windows, turn on **Settings → Use NVIDIA GPU** to run the local model on an NVIDIA graphics card. Larger models like `large-v3` and `turbo` get much faster. It needs a recent NVIDIA driver and NVIDIA's CUDA 12 libraries (cuBLAS and cuDNN 9), which aren't included with VibeScribe:
+On Windows, turn on **Settings → Use NVIDIA GPU** to run the local model on an NVIDIA graphics card. The bigger the model, the more it helps. Timed on a 92-second recording, on a laptop with an i9-13900H CPU and an RTX 3050 laptop GPU (4 GB):
+
+| Model | CPU | GPU | GPU is |
+| --- | --- | --- | --- |
+| `base` | 3.9 s | 1.9 s | 2× faster |
+| `small` | 11.7 s | 3.9 s | 3× faster |
+| `turbo` | 40.6 s | 6.1 s | 6.6× faster |
+| `large-v3` | 67.5 s | 16.0 s | 4.2× faster |
+
+Times are for transcription only, after the model has loaded. The RTX 3050 is an entry-level card, so results on other GPUs will differ.
+
+It needs a recent NVIDIA driver and NVIDIA's CUDA 12 libraries (cuBLAS and cuDNN 9), which aren't included with VibeScribe:
 
 - **From source:** install them with the `cuda` extra: `uv sync --extra cuda`, then `uv run --extra cuda vibescribe`. With pip: `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`.
 - **Downloaded app:** install the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads) and [cuDNN 9 for CUDA 12](https://developer.nvidia.com/cudnn-downloads), and make sure their `bin` folders are on `PATH`.
