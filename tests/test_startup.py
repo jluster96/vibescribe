@@ -1,4 +1,5 @@
 import plistlib
+from pathlib import Path
 
 import pytest
 
@@ -142,19 +143,28 @@ def test_supported_platforms():
 
 def test_launch_command(tmp_path):
     assert startup.launch_command(True, "/x/VibeScribe", "darwin") == ["/x/VibeScribe"]
-    assert startup.launch_command(False, "/venv/bin/python", "darwin") == [
-        "/venv/bin/python",
-        "-m",
-        "vibescribe",
-    ]
+    command = startup.launch_command(False, "/venv/bin/python", "darwin", Path("/src/vibe"))
+    assert command[:2] == ["/venv/bin/python", "-c"]
+    # The checkout goes on the import path: at login nothing starts in it.
+    assert f"sys.path.insert(0, {str(Path('/src/vibe'))!r})" in command[2]
     python = tmp_path / "python.exe"
     (tmp_path / "pythonw.exe").write_bytes(b"")
     # From source on Windows: pythonw, so no console window opens at login.
-    assert startup.launch_command(False, str(python), "win32") == [
-        str(tmp_path / "pythonw.exe"),
-        "-m",
-        "vibescribe",
-    ]
+    assert startup.launch_command(False, str(python), "win32")[0] == str(tmp_path / "pythonw.exe")
+
+
+def test_from_source_it_starts_from_any_folder(tmp_path):
+    # Run the command as login would: in another folder, with the package not
+    # importable from there. It must get as far as importing VibeScribe.
+    import subprocess
+    import sys
+
+    command = startup.launch_command(False, sys.executable, "linux")
+    code = command[2].split("import runpy")[0] + "print(__import__('vibescribe').__name__)"
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", code], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert done.stdout.strip() == "vibescribe", done.stderr
 
 
 def test_windows_command_line_quotes_paths_with_spaces():

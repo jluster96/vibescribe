@@ -29,9 +29,17 @@ def is_supported(platform: str = sys.platform) -> bool:
 
 
 def launch_command(
-    frozen: bool | None = None, executable: str | None = None, platform: str = sys.platform
+    frozen: bool | None = None,
+    executable: str | None = None,
+    platform: str = sys.platform,
+    source: Path | None = None,
 ) -> list[str]:
-    """How to start this copy of VibeScribe: the packaged app, or Python running the package."""
+    """How to start this copy of VibeScribe: the packaged app, or Python running the package.
+
+    From source, the folder the package is in (``source``, this checkout) goes
+    on the import path first: at login nothing starts in that folder, and the
+    package may not be installed in that Python (pip with requirements.txt).
+    """
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
     executable = executable or sys.executable
     if frozen:
@@ -41,12 +49,22 @@ def launch_command(
         windowless = Path(executable).with_name("pythonw.exe")
         if windowless.is_file():
             executable = str(windowless)
-    return [executable, "-m", "vibescribe"]
+    source = source or Path(__file__).resolve().parent.parent
+    code = (
+        f"import sys; sys.path.insert(0, {str(source)!r}); "
+        "import runpy; runpy.run_module('vibescribe', run_name='__main__', alter_sys=True)"
+    )
+    return [executable, "-c", code]
 
 
 def windows_command_line(args: list[str]) -> str:
     """The Run value: each part quoted, since paths often have spaces."""
-    return " ".join(f'"{a}"' if " " in a or not a else a for a in args)
+    return " ".join(f'"{_escape(a)}"' if " " in a or '"' in a or not a else a for a in args)
+
+
+def _escape(arg: str) -> str:
+    """A double quote in a quoted Windows argument is written \\"."""
+    return arg.replace('"', '\\"')
 
 
 # --- Windows ------------------------------------------------------------------
