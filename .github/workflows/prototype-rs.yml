@@ -29,6 +29,18 @@ jobs:
       - uses: actions/checkout@v7
       # The runners' Rust is kept current; whisper-rs needs 1.88 or newer.
       - run: rustup update stable && rustup default stable && rustc --version
+      # .cargo/config.toml names the Visual Studio 2022 generator (see why
+      # there). The runner's Visual Studio may be newer: name that one instead.
+      # Cargo's [env] doesn't override a variable that's already set.
+      - name: CMake generator for this runner's Visual Studio
+        if: runner.os == 'Windows'
+        run: |
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          args=(-latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64)
+          major=$("$vswhere" "${args[@]}" -property installationVersion | cut -d. -f1)
+          year=$("$vswhere" "${args[@]}" -property catalog_productLineVersion)
+          echo "CMAKE_GENERATOR_x86_64_pc_windows_msvc=Visual Studio $major $year" \
+            | tee -a "$GITHUB_ENV"
       - run: cargo build --release --locked
       - name: Binary size
         run: |
