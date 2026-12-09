@@ -955,10 +955,12 @@ class MainWindow:
         job = self._start_job()
         live.job = job
         self._streams[job] = live.stream
-        if live.typer is not None and paste:
+        if live.typer is not None:
+            if not paste:
+                # Stopped from this window, which has focus now: type nothing
+                # more, and copy only what wasn't typed at the end.
+                live.typer.stop(focus_changed=True)
             self._typers[job] = live.typer
-        elif live.typer is not None:
-            live.typer.stop()
         self._set_status(self._transcribing_status(live))
         self._refresh_state()
         live.stream.finish(
@@ -1146,8 +1148,9 @@ class MainWindow:
             self.root.clipboard_append(text)
             self.toast.show("Call transcript copied to clipboard")
             return
-        if typer is not None and paste:
-            # Typed live (its own setting): the rest is typed too, auto-paste or not.
+        if typer is not None:
+            # Typed live (its own setting): the rest is typed too, auto-paste or
+            # not, or copied if it can't be (stopped from this window).
             self._finish_typing(typer, text)
             return
         paste = paste and s.auto_paste

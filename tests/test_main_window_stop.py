@@ -187,3 +187,27 @@ def test_a_tapped_dictation_stops_after_a_long_pause(quiet_for, tapped, source, 
     win._recording_source, win._tapped, win._recording_call = source, tapped, False
     win._last_sound = 100.0
     assert MainWindow._pause_stop_due(win, 100.0 + quiet_for) is due
+
+
+def test_stopping_a_live_typed_dictation_from_the_window_copies_only_the_rest():
+    from types import SimpleNamespace
+
+    from vibescribe.live_typing import LiveTyper
+    from vibescribe.ui.main_window import MainWindow
+
+    win = MainWindow.__new__(MainWindow)
+    win._typers, win._streams = {}, {}
+    win._start_job = lambda: 7
+    win._meta = lambda *a, **k: {}
+    win._set_status = win._refresh_state = lambda *a: None
+    win._transcribing_status = lambda live: ""
+    typer = LiveTyper("app")
+    typer.add("One.")
+    typer.take("app", False)
+    stream = SimpleNamespace(request=None, is_call=False, finish=lambda done: None)
+    live = SimpleNamespace(typer=typer, stream=stream, duration=3.0, job=None)
+    MainWindow._finish_live(win, live, paste=False)  # the Record button
+    assert win._typers[7] is typer
+    typer.add("Two.")  # the last chunk isn't typed into this window
+    end = typer.finish("One. Two.", "VibeScribe", False)
+    assert (end.action, end.text, end.reason) == ("copy", " Two.", "focus")
