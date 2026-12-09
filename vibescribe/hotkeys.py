@@ -268,6 +268,12 @@ class HotkeyMatcher:
             return "start"
         return None
 
+    def carry_over(self, other: HotkeyMatcher) -> None:
+        """Take over the keys held and the press in progress from ``other``."""
+        self.pressed = set(other.pressed)
+        self.state = other.state
+        self._pressed_at = other._pressed_at
+
     def reset(self) -> None:
         self.pressed.clear()
         self.state = self.IDLE
@@ -435,8 +441,13 @@ class HotkeyListener:
     def set_hotkey(self, hotkey: str, toggle: bool | None = None) -> None:
         with self._lock:
             self._cancel_timer()
-            toggle = self._matcher.toggle if toggle is None else toggle
+            old = self._matcher
+            toggle = old.toggle if toggle is None else toggle
             self._matcher = HotkeyMatcher(hotkey, toggle)
+            if self._matcher.tokens == old.tokens:
+                # Only tap mode changed: a press going on (holding a recording)
+                # still ends with its release.
+                self._matcher.carry_over(old)
 
     def modifiers_held(self) -> bool:
         """Whether a modifier key is down right now, as far as the listener has seen."""

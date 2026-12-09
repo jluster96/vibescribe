@@ -264,3 +264,19 @@ def test_listener_ignores_keys_sent_by_a_program_only_for_a_while():
     assert not listener.ignores(injected=False)  # the real keyboard still works
     listener.ignore_injected(-1.0)
     assert not listener.ignores(injected=True)
+
+
+def test_changing_tap_mode_mid_press_keeps_the_press():
+    # A recording held with the key must still stop when the key is let go,
+    # even if tap mode was switched meanwhile.
+    from vibescribe.hotkeys import HotkeyListener
+
+    calls = []
+    listener = HotkeyListener(
+        "right ctrl", lambda: calls.append("start"), lambda: calls.append("stop"), lambda: None
+    )
+    listener._matcher.key_down("right ctrl")
+    listener._matcher.hold_elapsed()
+    listener.set_hotkey("right ctrl", toggle=True)
+    listener._dispatch(listener._matcher.key_up("right ctrl"))
+    assert calls == ["stop"]  # held past the tap time: push-to-talk ends
