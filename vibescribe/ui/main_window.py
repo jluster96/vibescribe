@@ -768,7 +768,13 @@ class MainWindow:
             return None
         if not (s.toggle_mode and s.live_typing):
             return None
-        return LiveTyper(foreground_window())
+        window = foreground_window()
+        if live_typing.is_own_window(window):
+            # Keys typed into this window would press its buttons: paste or
+            # copy at the end instead, as without live typing.
+            log.info("Live typing skipped: VibeScribe itself is in front")
+            return None
+        return LiveTyper(window)
 
     def _on_chunk_text(self, typer: LiveTyper, text: str, failed: bool) -> None:
         typer.add(text, failed)

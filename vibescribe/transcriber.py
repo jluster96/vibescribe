@@ -170,7 +170,10 @@ class Stream:
                 state.failed.append((chunk.start, chunk.end, str(exc)))
                 note = calls.failed_note(chunk.start, chunk.end)
                 if not self.is_call:
-                    note = state.joiner.note(note)
+                    piece = state.joiner.note(note)
+                    # The full stop it lets go of is context; the note itself isn't.
+                    state.context += piece[: len(piece) - len(note)].rstrip()
+                    note = piece
                 self._chunk_text(note, failed=True)
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
@@ -199,8 +202,9 @@ class Stream:
             # Whisper's full stops and capitals at the cut are decided here instead.
             piece = state.joiner.add(text, cut_mid_speech=not getattr(chunk, "pause_after", True))
             self._chunk_text(piece)
-            # Without a held full stop, so the next chunk is free to carry on the sentence.
-            state.context = state.joiner.text[-4 * CONTEXT_CHARS :]
+            # The pieces as joined, so without a held full stop (the next chunk is free
+            # to carry on the sentence), and without failure notes, which would bias Whisper.
+            state.context = f"{state.context}{piece}"[-4 * CONTEXT_CHARS :]
             return
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
 

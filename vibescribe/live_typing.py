@@ -14,6 +14,7 @@ No Tk or pynput here, so it's tested without a display.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -44,6 +45,22 @@ def foreground_window() -> object:
     except Exception:
         log.debug("Couldn't find the focused window", exc_info=True)
     return None
+
+
+def is_own_window(window: object) -> bool:
+    """Whether ``window`` (from ``foreground_window``) is one of this app's own."""
+    try:
+        if sys.platform == "win32" and window:
+            import ctypes
+
+            pid = ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            return pid.value == os.getpid()
+        if isinstance(window, tuple):
+            return window[0] == os.getpid()
+    except Exception:
+        log.debug("Couldn't tell whose the focused window is", exc_info=True)
+    return False
 
 
 def frontmost_window(windows: list[dict]) -> tuple[int, int] | None:

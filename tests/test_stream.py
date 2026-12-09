@@ -159,6 +159,28 @@ def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
     assert finish(stream)["text"] == ("Chunk 1. [transcription failed 00:00:08–00:00:16] Chunk 4.")
 
 
+def test_failure_notes_stay_out_of_the_context(t, monkeypatch):
+    monkeypatch.setattr(tr, "RETRY_DELAYS", ())
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
+    answers = iter(["One.", cloud.CloudError("API error 500: boom"), "Three.", "Four."])
+    prompts = []
+
+    def answer(audio, prompt=None, **kwargs):
+        prompts.append(prompt)
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(cloud, "transcribe", answer)
+    stream = t.stream(cloud_request())
+    for start in (0.0, 8.0, 16.0, 24.0):
+        stream.add(0, Chunk(start, loud(8)))
+    text = finish(stream)["text"]
+    assert text == "One. [transcription failed 00:00:08–00:00:16] Three. Four."
+    assert prompts[-1] == "One. Three"  # the note is in the transcript, not the prompt
+
+
 def test_a_bad_key_is_not_retried_and_reported_when_nothing_worked(t, monkeypatch):
     monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
     attempts = []

@@ -61,14 +61,20 @@ def test_a_failing_mic_still_stops_the_speakers(method):
         ("hotkey", "mic", {"toggle_mode": False}, False),  # the hotkey is held down
         ("hotkey", "mic", {"live_typing": False}, False),
         ("hotkey", "mic", {"auto_paste": False}, True),  # its own setting
+        ("hotkey", "mic", {"own_window": True}, False),  # keys would press our buttons
     ],
 )
-def test_when_text_is_typed_while_recording(source, kind, changes, typed):
+def test_when_text_is_typed_while_recording(source, kind, changes, typed, monkeypatch):
     from dataclasses import replace
 
+    from vibescribe import live_typing
     from vibescribe.settings import Settings
+    from vibescribe.ui import main_window
     from vibescribe.ui.main_window import MainWindow
 
+    own = changes.pop("own_window", False)
+    monkeypatch.setattr(main_window, "foreground_window", lambda: "focused")
+    monkeypatch.setattr(live_typing, "is_own_window", lambda window: own)
     win = MainWindow.__new__(MainWindow)
     win.settings = replace(Settings(toggle_mode=True, live_typing=True), **changes)
     assert (MainWindow._new_typer(win, source, kind) is not None) is typed
