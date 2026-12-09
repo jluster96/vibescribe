@@ -129,3 +129,7 @@ def test_migrates_the_default_device(path):
 def test_new_settings_win_over_an_old_device_name(path):
     s = _load(path, {"device_name": "System audio: Old", "source": "mic", "mic_device_name": "A"})
     assert (s.source, s.mic_device_name, s.speaker_device_name) == ("mic", "A", "Old")
+
+
+def test_call_is_a_source(path):
+    assert _load(path, {"source": "call"}).source == "call"

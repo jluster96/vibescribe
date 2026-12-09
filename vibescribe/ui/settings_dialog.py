@@ -145,8 +145,11 @@ class SettingsDialog:
                 body,
                 text=(
                     "Default speakers follows the output Windows is using when a recording "
-                    "starts. Switch between Microphone and Speaker in the main window or on "
-                    "the floating pill."
+                    "starts. Switch between Mic, Speaker and Call in the main window or on "
+                    "the floating pill.\n\n"
+                    "Call records both: you from the microphone, the others from the speaker. "
+                    "Use headphones, since sound from speakers reaches the microphone too. "
+                    "Recording other people may require their consent."
                 ),
                 style="Muted.TLabel",
                 wraplength=380,

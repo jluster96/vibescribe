@@ -113,6 +113,20 @@ def _speaker(pen: _Pen) -> None:
     pen.arc(13, 12, 8.5, -45, 45)
 
 
+def _call(pen: _Pen) -> None:
+    """A headset: both sides of a call."""
+    pen.arc(12, 13, 8, 180, 360)
+    pen.rect(3.5, 13, 7, 19, 1.5)
+    pen.rect(17, 13, 20.5, 19, 1.5)
+    pen.line((19, 19), (19, 20.5), (14, 21.5))
+
+
+def _download(pen: _Pen) -> None:
+    pen.line((12, 4), (12, 15))
+    pen.line((7, 10.5), (12, 15.5), (17, 10.5))
+    pen.line((5, 16), (5, 20), (19, 20), (19, 16))
+
+
 def _stop(pen: _Pen) -> None:
     pen.rect(5, 5, 19, 19, 3, fill=True)
 
@@ -165,6 +179,8 @@ def _check(pen: _Pen) -> None:
 _ICONS: dict[str, tuple[Callable[[_Pen], None], float]] = {
     "mic": (_mic, 2.0),
     "speaker": (_speaker, 2.0),
+    "call": (_call, 2.0),
+    "download": (_download, 2.0),
     "stop": (_stop, 2.0),
     "play": (_play, 1.5),
     "refresh": (_refresh, 2.0),

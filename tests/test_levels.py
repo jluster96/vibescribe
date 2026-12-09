@@ -80,3 +80,14 @@ def test_recorder_reports_level_and_elapsed_without_a_device():
     assert rec.elapsed == pytest.approx(0.2)
     assert rec.take_level() == pytest.approx(levels.normalize(0.1))
     assert rec.take_level() == 0.0  # reset after reading
+
+
+def test_call_heights_put_you_left_and_others_right():
+    from vibescribe.levels import call_heights
+
+    bars = 9
+    you = call_heights([1.0] * 5, [0.0] * 5, bars)
+    assert all(h > 0 for h in you[:4]) and all(h == 0 for h in you[5:])
+    others = call_heights([0.0] * 5, [1.0] * 5, bars)
+    assert all(h == 0 for h in others[:4]) and all(h > 0 for h in others[5:])
+    assert len(you) == bars

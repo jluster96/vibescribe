@@ -18,8 +18,9 @@ log = logging.getLogger(__name__)
 
 SETTINGS_FILENAME = "settings.json"
 ENGINES = {"local": "Local (offline)", "cloud": "Cloud API (your key)"}
-# What a recording listens to: a microphone, or what the speakers play.
-SOURCES = ("mic", "speaker")
+# What a recording listens to: a microphone, what the speakers play, or both
+# as a call, transcribed as turns of You (the mic) and Others (the speakers).
+SOURCES = ("mic", "speaker", "call")
 # Before the microphone and speaker were separate settings, one "device_name"
 # held either, with this in front of an output device's name.
 _LEGACY_SPEAKER_PREFIX = "System audio: "
@@ -35,7 +36,7 @@ class Settings:
     # shift when devices are plugged in or removed. None means the default.
     mic_device_name: str | None = None
     speaker_device_name: str | None = None
-    # Which of the two the next recording uses: "mic" or "speaker".
+    # What the next recording uses: "mic", "speaker" or "call" (both).
     source: str = "mic"
     # Names, jargon or product terms that Whisper should spell correctly.
     vocabulary: str = ""

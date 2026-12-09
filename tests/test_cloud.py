@@ -91,3 +91,81 @@ def test_http_error_message_includes_detail():
 
 def test_key_account_is_per_host():
     assert cloud._key_account("https://api.groq.com/openai/v1") == "api.groq.com"
+
+
+def test_transcribe_segments_asks_for_timestamps(monkeypatch):
+    sent = {}
+
+    def fake_request(audio, base_url, model, api_key, language, prompt, fmt, extra=None):
+        sent.update(fmt=fmt, extra=extra)
+        return {"text": "Hi there", "segments": [{"start": 0.5, "end": 1.5, "text": " Hi there"}]}
+
+    monkeypatch.setattr(cloud, "_request", fake_request)
+    segments = cloud.transcribe_segments(np.zeros(16_000, np.float32), "u", "whisper-1", "k")
+    assert segments == [(0.5, 1.5, " Hi there", ())]
+    assert sent == {
+        "fmt": "verbose_json",
+        "extra": [("timestamp_granularities[]", "segment"), ("timestamp_granularities[]", "word")],
+    }
+
+
+def test_words_are_attached_to_their_segments_with_its_spelling():
+    data = {
+        "text": "Testing, one. Three, four.",
+        "segments": [{"start": 0.0, "end": 9.0, "text": " Testing, one. Three, four."}],
+        "words": [
+            {"word": "testing", "start": 0.0, "end": 0.5},
+            {"word": "one", "start": 0.6, "end": 1.0},
+            {"word": "three", "start": 7.0, "end": 7.4},
+            {"word": "four", "start": 7.5, "end": 8.0},
+        ],
+    }
+    [(_, _, _, words)] = cloud.parse_segments(data)
+    assert words == (
+        (0.0, 0.5, " Testing,"),
+        (0.6, 1.0, " one."),
+        (7.0, 7.4, " Three,"),
+        (7.5, 8.0, " four."),
+    )
+
+
+def test_words_that_dont_line_up_are_left_out():
+    segment = {"start": 0.0, "end": 2.0, "text": " Hello there"}
+    words = [{"word": "hello", "start": 0.0, "end": 0.5}]  # one word missing
+    assert cloud.parse_segments({"text": "x", "segments": [segment], "words": words}) == [
+        (0.0, 2.0, " Hello there", ())
+    ]
+    bad = {"text": "x", "segments": [segment], "words": [{"word": "hi"}]}
+    assert cloud.parse_segments(bad) == [(0.0, 2.0, " Hello there", ())]
+
+
+def test_multipart_can_repeat_a_field():
+    body, _ = cloud.build_multipart([("a", "1"), ("a", "2")], b"")
+    assert body.count(b'name="a"') == 2
+
+
+def test_missing_segments_give_a_clear_error():
+    with pytest.raises(cloud.CloudError, match="didn't return timestamps"):
+        cloud.parse_segments({"text": "words but no timestamps"}, "gpt-4o-transcribe")
+    with pytest.raises(cloud.CloudError, match="without timestamps"):
+        cloud.parse_segments({"segments": [{"text": "no times"}]})
+    # Words with an empty segment list can't be placed in time either.
+    with pytest.raises(cloud.CloudError, match="didn't return timestamps"):
+        cloud.parse_segments({"text": "words", "segments": []})
+    # Silence comes back as empty text and no segments: not an error.
+    assert cloud.parse_segments({"text": ""}) == []
+    assert cloud.parse_segments({"text": " ", "segments": []}) == []
+
+
+def test_verbose_json_against_a_server(server):
+    base_url, received = server
+    # The stand-in server returns plain json without segments.
+    with pytest.raises(cloud.CloudError, match="timestamps"):
+        cloud.transcribe_segments(np.zeros(16_000, np.float32), base_url, "m", "k")
+    assert b"verbose_json" in received["body"]
+    assert received["body"].count(b"timestamp_granularities[]") == 2
+
+
+def test_timeout_grows_with_length():
+    assert cloud.timeout_for(np.zeros(16_000, np.float32)) == pytest.approx(60.1)
+    assert cloud.timeout_for(np.zeros(16_000 * 600, np.float32)) == pytest.approx(120)

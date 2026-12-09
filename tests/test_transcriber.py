@@ -73,3 +73,108 @@ def test_model_names_are_faster_whisper_ids():
 def test_whisper_language():
     assert whisper_language("auto") is None
     assert whisper_language("en") == "en"
+
+
+class TimedSegment:
+    def __init__(self, start, end, text):
+        self.start, self.end, self.text = start, end, text
+
+
+class TwoTrackModel:
+    """Answers the mic track and the system audio track differently."""
+
+    def transcribe(self, audio, **kwargs):
+        if audio[0] > 0:  # the mic track is marked with a positive first sample
+            return iter([TimedSegment(0.0, 1.0, " Hi, can you hear me?")]), None
+        return iter([TimedSegment(1.5, 2.5, " Yes, loud and clear.")]), None
+
+
+def test_call_transcript_labels_both_sides():
+    statuses = []
+    t = tr.Transcriber(on_status=statuses.append)
+    t._model = TwoTrackModel()
+    you = np.zeros(48_000, np.float32)
+    you[0] = 0.1
+    others = np.zeros(48_000, np.float32)
+    result = run(t, tr.Request(audio=you, others_audio=others))
+    assert result == {
+        "text": "[00:00:00] You:\nHi, can you hear me?\n\n[00:00:01] Others:\nYes, loud and clear.",
+        "err": None,
+    }
+    assert any("your side (1 of 2)" in s for s in statuses)
+    assert any("the other side (2 of 2)" in s for s in statuses)
+    t.shutdown()
+
+
+class Word:
+    def __init__(self, start, end, word):
+        self.start, self.end, self.word = start, end, word
+
+
+class OneLongSegmentModel:
+    """The mic track as one segment either side of a silence, as Whisper's VAD gives it."""
+
+    def __init__(self):
+        self.options = []
+
+    def transcribe(self, audio, **kwargs):
+        self.options.append(kwargs)
+        if audio[0] > 0:
+            segment = TimedSegment(0.0, 11.0, " Testing, one two. Testing, three four.")
+            segment.words = [
+                Word(0.0, 0.6, " Testing,"),
+                Word(0.7, 1.0, " one"),
+                Word(1.1, 1.5, " two."),
+                Word(9.0, 9.6, " Testing,"),
+                Word(9.7, 10.2, " three"),
+                Word(10.3, 11.0, " four."),
+            ]
+            return iter([segment]), None
+        return iter([TimedSegment(4.0, 7.0, " Some video audio.")]), None
+
+
+def test_call_splits_a_segment_around_the_other_side():
+    t = tr.Transcriber(on_status=lambda s: None)
+    model = t._model = OneLongSegmentModel()
+    you = np.zeros(16_000 * 12, np.float32)
+    you[0] = 0.1
+    others = np.zeros(16_000 * 12, np.float32)
+    result = run(t, tr.Request(audio=you, others_audio=others))
+    assert result["text"] == (
+        "[00:00:00] You:\nTesting, one two.\n\n"
+        "[00:00:04] Others:\nSome video audio.\n\n"
+        "[00:00:09] You:\nTesting, three four."
+    )
+    assert all(o["word_timestamps"] for o in model.options)
+    t.shutdown()
+
+
+def test_call_with_nothing_played_skips_the_other_track():
+    t = tr.Transcriber(on_status=lambda s: None)
+    t._model = TwoTrackModel()
+    you = np.zeros(48_000, np.float32)
+    you[0] = 0.1
+    result = run(t, tr.Request(audio=you, others_audio=np.zeros(0, np.float32)))
+    assert result["text"] == "[00:00:00] You:\nHi, can you hear me?"
+    t.shutdown()
+
+
+def test_cloud_call_shifts_chunk_times(monkeypatch):
+    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    monkeypatch.setattr(tr.calls, "chunk_bounds", lambda audio: [(0, 16_000), (16_000, 32_000)])
+    calls_made = []
+
+    def fake_segments(audio, **kwargs):
+        calls_made.append(audio.size)
+        n = len(calls_made)
+        return [(0.2, 0.8, f"part {n}", ((0.2, 0.4, " part"), (0.5, 0.8, f" {n}")))]
+
+    monkeypatch.setattr(tr.cloud, "transcribe_segments", fake_segments)
+    t = tr.Transcriber(on_status=lambda s: None)
+    request = tr.Request(
+        audio=np.zeros(32_000, np.float32), others_audio=np.zeros(0, np.float32), engine="cloud"
+    )
+    result = run(t, request)
+    assert calls_made == [16_000, 16_000]
+    assert result["text"] == "[00:00:00] You:\npart 1 part 2"
+    t.shutdown()

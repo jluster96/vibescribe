@@ -18,12 +18,14 @@ import time
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from tkinter import messagebox
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox
 
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, levels
+from vibescribe import audio, calls, levels
 from vibescribe import settings as settings_store
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
@@ -61,7 +63,9 @@ CLIPBOARD_RESTORE_MS = 500
 SILENT_MIC_SECONDS = 2.5
 # How long the overlay shows "Inserted" after a paste.
 INSERTED_SECONDS = 1.0
-SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker"}
+SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker", "call": "Call"}
+SOURCE_ORDER = ("mic", "speaker", "call")
+HINTS = {"mic": "to dictate", "speaker": "to transcribe what plays", "call": "to record a call"}
 
 
 class MainWindow:
@@ -74,8 +78,13 @@ class MainWindow:
 
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._recorder = audio.Recorder()
+        # A call records the speakers too, as a second track (the others).
+        self._others = audio.Recorder()
+        self._recording_call = False
         self._player = audio.Player()
         self._last_audio: np.ndarray | None = None
+        # The last call's two tracks (you, the others); _last_audio is them mixed.
+        self._last_call: tuple[np.ndarray, np.ndarray] | None = None
         self._recording_source: str | None = None  # "button" or "hotkey"
         self._capture: HotkeyCapture | None = None
         self._settings_dialog = None
@@ -215,7 +224,11 @@ class MainWindow:
         if self._speakers:
             self.source_switch = SegmentedControl(
                 title,
-                [("mic", "mic", "Mic"), ("speaker", "speaker", "Speaker")],
+                [
+                    ("mic", "mic", "Mic"),
+                    ("speaker", "speaker", "Speaker"),
+                    ("call", "call", "Call"),
+                ],
                 self.source,
                 self.set_source,
                 px,
@@ -333,6 +346,7 @@ class MainWindow:
             px,
             on_copy=self._copy_entry,
             on_delete=self._delete_entry,
+            on_export=self._export_entry,
             on_clear=self._clear_history,
         )
         self.history_view.pack(fill="both", expand=True)
@@ -393,9 +407,7 @@ class MainWindow:
         source = self.source
         self.mic_button.set_state(state)
         self.mic_button.set_glyph(source)
-        self._hint_action.configure(
-            text="to transcribe what plays" if source == "speaker" else "to dictate"
-        )
+        self._hint_action.configure(text=HINTS[source])
         if self.source_switch is not None:
             self.source_switch.set_value(source)
             self.source_switch.set_enabled(idle)
@@ -438,23 +450,28 @@ class MainWindow:
 
     @property
     def source(self) -> str:
-        """What the next recording listens to: "mic", or "speaker" where supported."""
+        """What the next recording listens to: "mic", or "speaker" or "call" where supported."""
         return self.settings.source if self._speakers else "mic"
 
     def set_source(self, source: str) -> None:
         """Switch source for the next recording. Ignored while recording or transcribing."""
         if source == self.source or self._state() != "idle":
             return
-        if source == "speaker" and not self._speakers:
+        if source not in SOURCE_ORDER or (source != "mic" and not self._speakers):
             return
         self.update_settings(source=source)
         self._refresh_state()
 
     def toggle_source(self) -> None:
-        self.set_source("mic" if self.source == "speaker" else "speaker")
+        self.set_source(self._next_source())
+
+    def _next_source(self) -> str:
+        return SOURCE_ORDER[(SOURCE_ORDER.index(self.source) + 1) % len(SOURCE_ORDER)]
 
     def _device_name(self, source: str) -> str:
         """The device a recording from ``source`` would use now, for tooltips."""
+        if source == "call":
+            return f"{self._device_name('mic')} + {self._device_name('speaker')}"
         try:
             if source == "speaker":
                 return audio.resolve_speaker(self.settings.speaker_device_name).name
@@ -472,8 +489,7 @@ class MainWindow:
         now = f"Now: {self._device_name(source)}"
         if self._state() != "idle":
             return f"{SOURCE_NAMES[source]} (can't switch while busy)\n{now}"
-        other = "speaker" if source == "mic" else "mic"
-        return f"Click to switch to {SOURCE_NAMES[other].lower()}\n{now}"
+        return f"Click to switch to {SOURCE_NAMES[self._next_source()].lower()}\n{now}"
 
     # --- waveform --------------------------------------------------------
 
@@ -489,8 +505,13 @@ class MainWindow:
         if self._recorder.is_recording:
             level = self._recorder.take_level()
             elapsed = self._recorder.elapsed
-            self.wave.show_recording(level, elapsed)
-            self.overlay.show_recording(level, elapsed)
+            if self._recording_call:
+                others = self._others.take_level()
+                self.wave.show_call(level, others, elapsed)
+                self.overlay.show_call(level, others, elapsed)
+            else:
+                self.wave.show_recording(level, elapsed)
+                self.overlay.show_recording(level, elapsed)
             self._dot.configure(fg=theme.STOP if t % 1.2 < 0.75 else "#5a3a3b")
             self._check_silent_mic(level, elapsed)
         elif self._jobs:
@@ -516,10 +537,36 @@ class MainWindow:
             self._warned_silent = True
             if self._recorder.is_loopback:
                 self._set_status("Nothing is playing on the speakers.")
+            elif self._recording_call:
+                self._set_status("Can't hear your microphone. Check it in Settings.")
             else:
                 self._set_status("Can't hear anything. Check the microphone in Settings.")
 
     # --- history ---------------------------------------------------------
+
+    def _export_entry(self, entry: Entry) -> None:
+        """Save an entry as a .txt or .md file."""
+        when = datetime.fromtimestamp(entry.timestamp)
+        title = f"{'Call' if entry.is_call else 'Transcription'} {when:%Y-%m-%d %H.%M}"
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Export transcript",
+            initialfile=f"{title}.txt",
+            defaultextension=".txt",
+            filetypes=[("Text", "*.txt"), ("Markdown", "*.md")],
+        )
+        if not path:
+            return
+        style = "md" if Path(path).suffix.lower() in (".md", ".markdown") else "txt"
+        heading = f"{'Call' if entry.is_call else 'Transcription'}, {when:%B %d, %Y %H:%M}"
+        try:
+            Path(path).write_text(
+                calls.export_text(entry.text, style, heading), encoding="utf-8", newline="\n"
+            )
+        except OSError as exc:
+            messagebox.showerror("VibeScribe", f"Couldn't save the file:\n{exc}", parent=self.root)
+            return
+        self.toast.show(f"Saved {Path(path).name}")
 
     def _copy_entry(self, entry: Entry) -> None:
         self._cancel_clipboard_restore()
@@ -566,17 +613,22 @@ class MainWindow:
             return
         if self._player.is_playing:
             self._player.stop()
-        speaker = self.source == "speaker"
+        source_kind = self.source
         try:
-            if speaker:
+            if source_kind == "call":
+                self._start_call()
+            elif source_kind == "speaker":
                 # Looked up now, so "Default speakers" follows what Windows plays to.
-                device = audio.resolve_speaker(self.settings.speaker_device_name)
+                self._recorder.start(audio.resolve_speaker(self.settings.speaker_device_name))
             else:
-                device = audio.resolve_microphone(self.settings.mic_device_name)
-            self._recorder.start(device)
+                self._recorder.start(audio.resolve_microphone(self.settings.mic_device_name))
         except Exception as exc:
             log.exception("Could not start recording")
-            self._set_status("Speaker error" if speaker else "Microphone error")
+            self._set_status(
+                {"speaker": "Speaker error", "call": "Call error"}.get(
+                    source_kind, "Microphone error"
+                )
+            )
             messagebox.showerror(
                 "VibeScribe", f"Couldn't start recording:\n{exc}", parent=self.root
             )
@@ -588,16 +640,36 @@ class MainWindow:
         self._set_status(self._recording_status())
         self._refresh_state()
 
+    def _start_call(self) -> None:
+        """Start the microphone and the speakers together, as two tracks of one call."""
+        speaker = audio.resolve_speaker(self.settings.speaker_device_name)
+        mic = audio.resolve_microphone(self.settings.mic_device_name)
+        self._others.start(speaker)
+        try:
+            self._recorder.start(mic)
+        except Exception:
+            self._others.stop()
+            raise
+        self._recording_call = True
+
     def _recording_status(self) -> str:
+        if self._recording_call:
+            return "Recording call: you and others"
         return "Recording system audio" if self._recorder.is_loopback else "Recording"
 
     def stop_recording(self, transcribe: bool, paste: bool = True) -> None:
         if not self._recorder.is_recording:
             return
+        was_call, self._recording_call = self._recording_call, False
         try:
             clip = self._recorder.stop()
         finally:
             self._recording_source = None
+            # Stopped even if the mic failed to, so it can't keep recording into the next call.
+            others = self._others.stop() if was_call else None
+        if was_call:
+            self._finish_call(clip, others, transcribe)
+            return
         if self._recorder.nothing_played:
             # Don't send silence to Whisper: it tends to invent text for it.
             self._set_status("Ready")
@@ -610,15 +682,38 @@ class MainWindow:
             self.toast.show("Too short. Hold the key while you speak.")
             return
         self._last_audio = clip
+        self._last_call = None
         if transcribe:
             self.transcribe_last(paste=paste)
         else:
             self._set_status("Ready")
             self._refresh_state()
 
+    def _finish_call(self, you: np.ndarray, others: np.ndarray, transcribe: bool) -> None:
+        if self._others.nothing_played:
+            # Nothing to transcribe there; Whisper would only invent text for silence.
+            others = np.zeros(0, dtype=np.float32)
+        if audio.is_too_short(you):
+            self._set_status("Ready")
+            self._refresh_state()
+            self.toast.show("Too short to transcribe.")
+            return
+        self._last_call = (you, others)
+        self._last_audio = audio.mix(you, others)
+        if transcribe:
+            self.transcribe_last()
+        else:
+            self._set_status("Ready")
+            self._refresh_state()
+
     def cancel_recording(self) -> None:
         if self._recorder.is_recording:
-            self._recorder.stop()
+            was_call, self._recording_call = self._recording_call, False
+            try:
+                self._recorder.stop()
+            finally:
+                if was_call:
+                    self._others.stop()
             self._recording_source = None
             self._set_status("Ready")
             self._refresh_state()
@@ -652,6 +747,9 @@ class MainWindow:
     # --- transcription ---------------------------------------------------
 
     def _on_engine_status(self, text: str) -> None:
+        if text.startswith("Transcribing call") and self._jobs:
+            self._set_status(text)  # a call's progress, side by side
+            return
         if text.startswith("Transcribing"):
             return  # shown from our own state, which knows about Cancel
         if self._state() == "idle":
@@ -662,8 +760,10 @@ class MainWindow:
         if self._last_audio is None:
             return
         s = self.settings
+        call = self._last_call
         request = Request(
-            audio=self._last_audio,
+            audio=call[0] if call is not None else self._last_audio,
+            others_audio=call[1] if call is not None else None,
             engine=s.engine,
             language=s.language,
             vocabulary=s.vocabulary,
@@ -675,6 +775,7 @@ class MainWindow:
             "engine": s.engine,
             "model": model,
             "duration": audio.duration_seconds(self._last_audio),
+            "kind": "call" if call is not None else "dictation",
         }
         job = self._next_job
         self._next_job += 1
@@ -718,6 +819,13 @@ class MainWindow:
         self.history_view.add(entry)
 
         s = self.settings
+        if entry.is_call:
+            # A call transcript is copied, never pasted into whatever has focus.
+            self._cancel_clipboard_restore()
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.toast.show("Call transcript copied to clipboard")
+            return
         paste = paste and s.auto_paste
         previous = self._clipboard_before_paste() if paste and s.restore_clipboard else None
         self.root.clipboard_clear()
@@ -920,7 +1028,7 @@ class MainWindow:
                     radio=True,
                 )
 
-            listen = pystray.Menu(source_item("mic"), source_item("speaker"))
+            listen = pystray.Menu(*(source_item(s) for s in SOURCE_ORDER))
             items.append(pystray.MenuItem("Listen to", listen))
         items += [
             pystray.MenuItem("Settings", lambda: self.post(self.open_settings)),
@@ -940,11 +1048,12 @@ class MainWindow:
         self._closing = True
         if self._frame_job is not None:
             self.root.after_cancel(self._frame_job)
-        if self._recorder.is_recording:
-            try:
-                self._recorder.stop()
-            except Exception:
-                log.exception("Error stopping recorder")
+        for recorder in (self._recorder, self._others):
+            if recorder.is_recording:
+                try:
+                    recorder.stop()
+                except Exception:
+                    log.exception("Error stopping recorder")
         for step in (self.hotkeys.stop, self._player.stop, self.transcriber.shutdown):
             try:
                 step()

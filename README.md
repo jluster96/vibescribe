@@ -18,6 +18,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
 - **Transcribe what your computer plays.** On Windows, flip the **Mic | Speaker** switch to transcribe a meeting, video or podcast instead of your voice, and flip it back to dictate.
+- **Call transcripts.** On Windows, **Call** records your microphone and your speakers together and gives a transcript with timestamped turns labelled **You** and **Others**, which you can copy or export as `.txt` or `.md`.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -77,6 +78,22 @@ You can also click the round **Record** button in the window, then click it agai
 
 On Windows, the **Mic | Speaker** switch next to Settings picks what the next recording listens to: your microphone, or whatever your speakers or headphones are playing. Hover over either side to see which device it will use. While the window is minimized, the round button on the left of the floating pill does the same, and the tray menu has it under **Listen to**. The switch is locked while recording or transcribing, and your choice is kept after a restart.
 
+### Calls
+
+Choose **Call** on the same switch to record both sides of a call: your microphone as **You**, and what the speakers play as **Others**. Start and stop it with the hotkey or the Record button, as usual. While it records, the waveform shows you on the left in blue and the others on the right in pink. When it stops, both sides are transcribed and merged into turns, one paragraph per turn, each with its time:
+
+```
+[00:00:03] You:
+Hi, thanks for joining. Can everyone hear me?
+
+[00:00:07] Others:
+Yes, loud and clear. Should we start with the roadmap?
+```
+
+The transcript is saved in history, marked **Call**, and copied to the clipboard. It is never pasted into the app you're in. A call card shows the first few lines; **Show all** expands it, and the export button (or **E**) saves it as `.txt` or `.md`.
+
+Use headphones: sound from speakers reaches the microphone too. VibeScribe drops your side's text when it's a quieter copy of what the others just said, but headphones avoid the echo in the first place. Recording other people may require their consent. Calls are meant for up to about 15 minutes for now. With the cloud engine, call mode needs a model that returns timestamps (`whisper-1` on OpenAI, or Groq's Whisper models); others show an error.
+
 In the history list, Tab to a transcription and use ↑ and ↓ to move between them, **C** or Enter to copy, and Delete to remove one. Ctrl+Z (⌘Z) undoes a delete.
 
 Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
@@ -102,7 +119,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 ## Privacy and offline use
 
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
-- **History:** the text of each transcription (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
+- **History:** the text of each transcription and call transcript (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
 - **Models:** each model is downloaded once from Hugging Face the first time you select it and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
@@ -126,6 +143,7 @@ vibescribe/
   app.py            entry point: logging, DPI awareness, main loop
   audio.py          recording, playback, resampling
   levels.py         mic loudness and waveform bar heights
+  calls.py          call transcripts: merging You / Others turns, bleed filter, formats
   history.py        transcription history (history.jsonl)
   transcriber.py    background worker, local model loading
   cloud.py          optional OpenAI-compatible API client

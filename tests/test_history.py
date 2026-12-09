@@ -2,7 +2,15 @@ import json
 import time
 from datetime import datetime
 
-from vibescribe.history import Entry, History, day_label, describe, format_clock
+from vibescribe.history import (
+    Entry,
+    History,
+    call_preview,
+    day_label,
+    describe,
+    format_clock,
+    format_duration,
+)
 
 
 def test_add_persists_between_sessions(tmp_path):
@@ -103,3 +111,42 @@ def test_describe():
     assert describe(local) == "2:55 PM · 10s · small model"
     cloud = Entry("x", timestamp=when, engine="cloud", model="whisper-1", duration=0.4)
     assert describe(cloud) == "2:55 PM · whisper-1"
+
+
+def test_old_entries_load_as_dictations(tmp_path):
+    path = tmp_path / "history.jsonl"
+    old = {"text": "from before calls", "timestamp": 1.0, "engine": "local", "model": "small"}
+    path.write_text(json.dumps(old) + "\n" + json.dumps({**old, "kind": "bogus"}) + "\n")
+    entries = History(path).entries
+    assert [e.kind for e in entries] == ["dictation", "dictation"]
+    assert not entries[0].is_call
+
+
+def test_call_entries_round_trip(tmp_path):
+    path = tmp_path / "history.jsonl"
+    History(path).add(Entry("[00:00:01] You:\nHi", kind="call", duration=125))
+    entry = History(path).entries[0]
+    assert entry.is_call
+    assert entry.text == "[00:00:01] You:\nHi"
+
+
+def test_describe_a_call():
+    when = datetime(2026, 12, 8, 14, 55).timestamp()
+    call = Entry("x", timestamp=when, kind="call", model="small", duration=725)
+    assert describe(call) == "2:55 PM · Call · 12m 5s · small model"
+
+
+def test_format_duration():
+    assert format_duration(9.6) == "10s"
+    assert format_duration(125) == "2m 5s"
+    assert format_duration(3780) == "1h 3m"
+
+
+def test_call_preview():
+    short = "[00:00:01] You:\nHi"
+    assert call_preview(short) == (short, 0)
+    text = "\n\n".join(f"[00:00:0{i}] You:\nLine {i}" for i in range(5))
+    preview, hidden = call_preview(text, lines=6)
+    # Two turns and the start of a third, not ending on the blank line between turns.
+    assert preview == "[00:00:00] You:\nLine 0\n\n[00:00:01] You:\nLine 1 …"
+    assert hidden == 6

@@ -49,7 +49,7 @@ class WaveOverlay:
     click to restore the main window; right-click for a menu.
 
     With ``on_toggle_source``, a round button on the left shows the source
-    (microphone or speaker) and a click on it switches to the other. It's
+    (microphone, speaker or call) and a click on it switches to the next. It's
     drawn into the pill's frames, since the layered window shows only those.
     """
 
@@ -197,6 +197,10 @@ class WaveOverlay:
         self.wave.show_recording(level, elapsed)
         self._sync_alpha()
 
+    def show_call(self, you: float, others: float, elapsed: float) -> None:
+        self.wave.show_call(you, others, elapsed)
+        self._sync_alpha()
+
     def show_processing(self, t: float) -> None:
         self.wave.show_processing(t)
         self._sync_alpha()
@@ -220,7 +224,7 @@ class WaveOverlay:
     # --- source button -----------------------------------------------------
 
     def set_source(self, source: str, locked: bool) -> None:
-        """Show ``source`` ("mic" or "speaker") on the button; ``locked`` while busy."""
+        """Show ``source`` ("mic", "speaker" or "call") on the button; ``locked`` while busy."""
         if (source, locked) == (self._source, self._locked):
             return
         self._source, self._locked = source, locked

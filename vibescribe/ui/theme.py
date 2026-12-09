@@ -34,6 +34,9 @@ LINK = "#6aa1ff"
 IDLE = "#555555"
 GRADIENT = ((79, 142, 247), (155, 127, 224), (236, 95, 168))  # recording: blue, purple, pink
 TRANSCRIBING = "#f5a524"
+# A call's two lanes in the waveform: you (the mic) and the others (the speakers).
+CALL_YOU = "#4f8ef7"
+CALL_OTHERS = "#ec5fa8"
 STOP = "#e5484d"  # only the stop button and the recording dot
 
 STATE_COLORS = {"idle": "#8a8a8a", "recording": GRADIENT, "processing": TRANSCRIBING}

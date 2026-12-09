@@ -1,8 +1,9 @@
 """The Transcriptions list: newest first, grouped by day, searchable.
 
-Each transcription is a card. Its Copy and Delete buttons show while the
-pointer is over it or it has keyboard focus. With a card focused, Up and Down
-move between cards, C or Enter copies and Delete removes it.
+Each transcription is a card. Its Copy and Delete buttons (and Export, on a
+call) show while the pointer is over it or it has keyboard focus. With a card
+focused, Up and Down move between cards, C or Enter copies, E exports a call,
+and Delete removes it. A call shows its first lines until it's expanded.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections.abc import Callable
 
 from PIL import ImageTk
 
-from vibescribe.history import Entry, day_label, describe
+from vibescribe.history import Entry, call_preview, day_label, describe
 from vibescribe.ui import icons, theme
 from vibescribe.ui.widgets import Pill, SearchBox, TextButton, ThinScrollbar
 
@@ -30,6 +31,7 @@ class _CardImages:
         self.button = (px(30), px(28))
         self.copy = ImageTk.PhotoImage(icons.icon("copy", size, "#c4c4c4"))
         self.trash = ImageTk.PhotoImage(icons.icon("trash", size, "#c4c4c4"))
+        self.export = ImageTk.PhotoImage(icons.icon("download", size, "#c4c4c4"))
         self.check = ImageTk.PhotoImage(icons.icon("check", size, theme.LINK))
         self.hover = ImageTk.PhotoImage(
             icons.rounded_rect(*self.button, px(6), theme.SURFACE_HOVER)
@@ -46,6 +48,7 @@ class Card(tk.Canvas):
         images: _CardImages,
         on_copy: Callable[[Entry], None],
         on_delete: Callable[[Entry], None],
+        on_export: Callable[[Entry], None],
         on_focus: Callable[[Card], None],
         on_move: Callable[[Card, int], None],
     ) -> None:
@@ -55,6 +58,11 @@ class Card(tk.Canvas):
         self._images = images
         self._on_copy = on_copy
         self._on_delete = on_delete
+        self._on_export = on_export
+        self._expanded = False
+        self._preview, self._hidden_lines = (
+            call_preview(entry.text) if entry.is_call else (entry.text, 0)
+        )
         self._hover = False
         self._focused = False
         self._width = 0
@@ -67,10 +75,20 @@ class Card(tk.Canvas):
             0, 0, text=describe(entry), font=fonts.small, fill="#9e9e9e", anchor="w"
         )
         self._text = self.create_text(
-            0, 0, text=entry.text, font=fonts.body, fill=theme.TEXT, anchor="nw"
+            0, 0, text=self._preview, font=fonts.body, fill=theme.TEXT, anchor="nw"
         )
+        # "Show all": expands a long call transcript in place.
+        self._more = self.create_text(
+            0, 0, text="", font=fonts.small, fill=theme.LINK, anchor="nw", tags=("more",)
+        )
+        self.tag_bind("more", "<Button-1>", lambda _e: self.toggle_expanded())
+        self.tag_bind("more", "<Enter>", lambda _e: self.configure(cursor="hand2"))
+        self.tag_bind("more", "<Leave>", lambda _e: self.configure(cursor=""))
         self._buttons = {}
-        for name, image in (("copy", images.copy), ("delete", images.trash)):
+        actions = [("copy", images.copy), ("delete", images.trash)]
+        if entry.is_call:
+            actions.insert(0, ("export", images.export))
+        for name, image in actions:
             hover = self.create_image(
                 0, 0, image=images.hover, anchor="nw", state="hidden", tags=(name, "action")
             )
@@ -91,14 +109,24 @@ class Card(tk.Canvas):
                 self.bind(key, lambda _e: self._press("copy"))
             except tk.TclError:  # <Command-…> exists only on macOS
                 pass
+        if entry.is_call:
+            self.bind("e", lambda _e: self._press("export"))
+            self.bind("<space>", lambda _e: self.toggle_expanded())
         self.bind("<Up>", lambda _e: on_move(self, -1))
         self.bind("<Down>", lambda _e: on_move(self, 1))
         self._show_actions()
 
     # --- layout --------------------------------------------------------------
 
-    def layout(self, width: int) -> None:
-        if width == self._width or width < 40:
+    def toggle_expanded(self) -> None:
+        if not self._hidden_lines:
+            return
+        self._expanded = not self._expanded
+        self.itemconfigure(self._text, text=self.entry.text if self._expanded else self._preview)
+        self.layout(self._width, force=True)
+
+    def layout(self, width: int, force: bool = False) -> None:
+        if (width == self._width and not force) or width < 40:
             return
         px = self._px
         self._width = width
@@ -106,7 +134,9 @@ class Card(tk.Canvas):
         bw, bh = self._images.button
         self.coords(self._meta, left, top + bh / 2)
         x = width - right + px(4)
-        for name in ("delete", "copy"):
+        for name in ("delete", "copy", "export"):
+            if name not in self._buttons:
+                continue
             hover, glyph = self._buttons[name]
             x -= bw
             self.coords(hover, x, top)
@@ -115,6 +145,14 @@ class Card(tk.Canvas):
         self.itemconfigure(self._text, width=width - left - right)
         self.coords(self._text, left, top + bh + px(4))
         bottom = self.bbox(self._text)[3]
+        if self._hidden_lines:
+            lines = self._hidden_lines
+            more = "Show less" if self._expanded else f"Show all ({lines} more lines)"
+            self.itemconfigure(self._more, text=more, state="normal")
+            self.coords(self._more, left, bottom + px(6))
+            bottom = self.bbox(self._more)[3]
+        else:
+            self.itemconfigure(self._more, state="hidden")
         self._height = bottom + px(12)
         self.configure(height=self._height)
         self._paint()
@@ -154,6 +192,8 @@ class Card(tk.Canvas):
         if name == "copy":
             self._on_copy(self.entry)
             self._show_copied()
+        elif name == "export":
+            self._on_export(self.entry)
         else:
             self._on_delete(self.entry)
 
@@ -180,12 +220,14 @@ class HistoryView(tk.Frame):
         on_copy: Callable[[Entry], None],
         on_delete: Callable[[Entry], None],
         on_clear: Callable[[], None],
+        on_export: Callable[[Entry], None] = lambda _e: None,
     ) -> None:
         super().__init__(parent, bg=theme.BG)
         self._fonts = fonts
         self._px = px
         self._on_copy = on_copy
         self._on_delete = on_delete
+        self._on_export = on_export
         self._entries: list[Entry] = []  # newest first
         self._cards: dict[str, Card] = {}
         self._extras: list[tk.Widget] = []  # day headings, drawn fresh each time
@@ -365,6 +407,7 @@ class HistoryView(tk.Frame):
             self._images,
             on_copy=self._on_copy,
             on_delete=self._on_delete,
+            on_export=self._on_export,
             on_focus=self._see,
             on_move=self._move_focus,
         )
