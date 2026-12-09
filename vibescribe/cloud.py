@@ -233,7 +233,7 @@ def _request(
         with urllib.request.urlopen(request, timeout=timeout_for(audio)) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        retry = exc.code == 429 or exc.code >= 500
+        retry = exc.code in (408, 429) or exc.code >= 500
         raise CloudError(_http_error_message(exc), retryable=retry) from exc
     except urllib.error.URLError as exc:
         host = urlparse(base_url).netloc or base_url

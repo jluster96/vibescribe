@@ -90,29 +90,39 @@ def find_cut(
     and ``sizes.target`` seconds, or else the first one after. With no pause
     by ``sizes.longest``, cuts at the quietest moment shortly before it.
 
-    Only pauses that have ended count, so the cut is the same however the
-    audio arrives: in one piece or a little at a time.
+    The cut is the same however the audio arrives, in one piece or a little
+    at a time: what counts as quiet is measured on the first ``target``
+    seconds only, and while a pause that could still be the one to cut in
+    hasn't ended, it waits.
     """
     if audio.size < sizes.target * rate:
         return None
     window = max(1, int(WINDOW_SECONDS * rate))
+    target = int(sizes.target * rate) // window
+    whole = audio.size >= sizes.longest * rate  # all the audio this chunk can use is here
     rms = window_levels(audio[: int(sizes.longest * rate)], window)
-    quiet = rms < quiet_threshold(rms)
+    quiet = rms < quiet_threshold(rms[:target])
     needed = max(1, int(round(PAUSE_SECONDS / WINDOW_SECONDS)))
     first = int(sizes.shortest * rate) // window
-    target = int(sizes.target * rate) // window
     pauses = []  # the middle window of each pause long enough to cut in
     run_start = None
-    for i in range(rms.size):
-        if quiet[i]:
+    for i in range(rms.size + 1):
+        if i < rms.size and quiet[i]:
             if run_start is None:
                 run_start = i
             continue
-        if run_start is not None:
-            middle = (run_start + i) // 2
-            if i - run_start >= needed and middle >= first:
-                pauses.append(middle)
-            run_start = None
+        if run_start is None:
+            continue
+        if i == rms.size and not whole:
+            # Still quiet at the end. If it began by the target, it may end up
+            # the pause to cut in (or a longer one), so wait to see it end.
+            if run_start <= target:
+                return None
+            break
+        middle = (run_start + i) // 2
+        if i - run_start >= needed and middle >= first:
+            pauses.append(middle)
+        run_start = None
     before = [m for m in pauses if m <= target]
     best = before[-1] if before else (pauses[0] if pauses else None)
     if best is not None:

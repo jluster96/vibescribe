@@ -120,6 +120,40 @@ def test_feeding_whole_or_in_blocks_gives_the_same_chunks():
     assert [(c.start, c.audio.size) for c in a] == [(c.start, c.audio.size) for c in b]
 
 
+def chunk_all(sizes, audio, block=None):
+    chunker = Chunker(sizes)
+    chunks = []
+    step = block or audio.size
+    for i in range(0, audio.size, step):
+        chunks += chunker.feed(audio[i : i + step])
+    chunks.append(chunker.flush())
+    return [(round(c.start, 4), c.audio.size) for c in chunks]
+
+
+def test_a_pause_going_on_at_the_target_is_waited_for():
+    # Pauses at 4.5-5 s and 7.5-8.5 s: the second is still going when 8 s
+    # have arrived, and it's the one to cut in, as it is when seen whole.
+    sizes = ChunkSizes(target=8, longest=30)
+    audio, _ = talk([("s", 4.5), ("p", 0.5), ("s", 2.5), ("p", 1.0), ("s", 4)])
+    whole = chunk_all(sizes, audio)
+    assert 7.9 <= whole[0][1] / RATE <= 8.1
+    for block in (160, 800, 1600, 8000):
+        assert chunk_all(sizes, audio, block) == whole, block
+
+
+def test_cuts_dont_depend_on_how_the_audio_arrives():
+    pick = np.random.default_rng(7)
+    for _ in range(3):
+        pattern = []
+        for _ in range(40):
+            pattern += [("s", float(pick.uniform(0.5, 6))), ("p", float(pick.uniform(0.1, 1.5)))]
+        audio, _ = talk(pattern)
+        for sizes in (DICTATION, CALL):
+            whole = chunk_all(sizes, audio)
+            for block in (800, 8000):
+                assert chunk_all(sizes, audio, block) == whole
+
+
 def test_flush_with_nothing_left():
     chunker = Chunker(DICTATION)
     assert chunker.flush() is None

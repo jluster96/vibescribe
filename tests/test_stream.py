@@ -197,7 +197,7 @@ def test_cloud_errors_say_whether_to_retry():
 
         return urlopen
 
-    for code, retry in ((500, True), (429, True), (401, False), (400, False)):
+    for code, retry in ((500, True), (429, True), (408, True), (401, False), (400, False)):
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(cloud.urllib.request, "urlopen", fails_with(http(code)))
             with pytest.raises(cloud.CloudError) as info:
