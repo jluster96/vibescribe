@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+from vibescribe import engines
 from vibescribe.cloud import DEFAULT_PROVIDER
 from vibescribe.hotkeys import DEFAULT_HOTKEY, HotkeyError, format_hotkey, parse_hotkey
 from vibescribe.models import DEFAULT_LANGUAGE, DEFAULT_MODEL, LANGUAGES, MODELS
@@ -17,7 +18,6 @@ from vibescribe.paths import app_data_dir
 log = logging.getLogger(__name__)
 
 SETTINGS_FILENAME = "settings.json"
-ENGINES = {"local": "Local (offline)", "cloud": "Cloud API (your key)"}
 # What a recording listens to: a microphone, what the speakers play, or both
 # as a call, transcribed as turns of You (the mic) and Others (the speakers).
 SOURCES = ("mic", "speaker", "call")
@@ -40,8 +40,11 @@ class Settings:
     source: str = "mic"
     # Names, jargon or product terms that Whisper should spell correctly.
     vocabulary: str = ""
-    # "local" (offline, default) or "cloud" (bring-your-own-key API).
-    engine: str = "local"
+    # The speech engine's id (see engines.ENGINES): local by default, or the
+    # bring-your-own-key cloud API.
+    engine: str = engines.DEFAULT_ENGINE
+    # Run the local engine on an NVIDIA GPU, falling back to the CPU.
+    use_gpu: bool = False
     cloud_base_url: str = DEFAULT_PROVIDER.base_url
     cloud_model: str = DEFAULT_PROVIDER.model
     # Put back what was on the clipboard after auto-pasting a transcription.
@@ -78,6 +81,7 @@ class Settings:
         self.restore_clipboard = bool(self.restore_clipboard)
         self.save_history = bool(self.save_history)
         self.call_speakers = bool(self.call_speakers)
+        self.use_gpu = bool(self.use_gpu)
         if not _is_int(self.overlay_x) or not _is_int(self.overlay_y):
             self.overlay_x = self.overlay_y = None
         for name in ("mic_device_name", "speaker_device_name"):
@@ -88,7 +92,8 @@ class Settings:
             self.source = defaults.source
         if not isinstance(self.vocabulary, str):
             self.vocabulary = ""
-        if self.engine not in ENGINES:
+        self.engine = engines.migrate_id(self.engine)
+        if self.engine not in {e.id for e in engines.available_engines()}:
             self.engine = defaults.engine
         if not isinstance(self.cloud_base_url, str) or not self.cloud_base_url.strip():
             self.cloud_base_url = defaults.cloud_base_url

@@ -11,7 +11,7 @@ from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from vibescribe import __version__
+from vibescribe import __version__, engines
 from vibescribe import settings as settings_store
 from vibescribe.paths import app_data_dir, store_python_data_dirs
 
@@ -94,7 +94,7 @@ def main() -> None:
     if smoke_test:
         # Don't download a model: the check must not depend on Hugging Face
         # being reachable. _smoke_check() covers what loading would exercise.
-        settings = replace(settings, engine="cloud")
+        settings = replace(settings, engine=engines.CloudEngine.id)
 
     root = tk.Tk()
     scale = max(1.0, root.winfo_fpixels("1i") / 96.0)

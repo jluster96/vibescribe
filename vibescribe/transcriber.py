@@ -12,28 +12,22 @@ for Transcribe again), or chunk by chunk while it's still being recorded
 from __future__ import annotations
 
 import logging
-import os
 import queue
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 import numpy as np
 
 from vibescribe import calls, cloud, speakers
 from vibescribe.audio import SAMPLE_RATE
 from vibescribe.chunker import Chunk, is_silent
+from vibescribe.engines import Engine, EngineError
+from vibescribe.model_files import model_roots, models_dir
 from vibescribe.models import whisper_language
-from vibescribe.paths import app_data_dir, store_python_data_dirs
 
 log = logging.getLogger(__name__)
-
-# Keep Hugging Face quiet and private: no telemetry, and no progress bars,
-# which crash when there's no console (pythonw / the packaged app).
-os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 # The end of the text so far is passed to the next chunk, so names and
 # spelling stay the same across chunks.
@@ -42,34 +36,17 @@ CONTEXT_CHARS = 200
 RETRY_DELAYS = (1.0, 4.0)
 
 
-def models_dir() -> Path:
-    path = app_data_dir() / "models"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def model_roots() -> list[Path]:
-    """Folders to look in for already-downloaded models, preferred first.
-
-    Includes folders a Microsoft Store Python run may have downloaded into, so
-    switching Python installs doesn't mean downloading models again.
-    """
-    roots = [models_dir()]
-    roots += [d / "models" for d in store_python_data_dirs() if (d / "models").is_dir()]
-    return list(dict.fromkeys(roots))
-
-
 @dataclass(frozen=True)
 class Request:
     """Everything a transcription needs, captured when it was asked for."""
 
     # Empty for a stream, whose audio comes in chunks.
     audio: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
-    engine: str = "local"  # "local" or "cloud"
+    # The engine to use, loaded (or loading) with ``Transcriber.use``. A stream
+    # keeps it for the whole recording, even if Settings picks another meanwhile.
+    engine: Engine | None = None
     language: str = "en"
     vocabulary: str = ""
-    cloud_base_url: str = cloud.DEFAULT_PROVIDER.base_url
-    cloud_model: str = cloud.DEFAULT_PROVIDER.model
     # A call: ``audio`` is the microphone (you), this is the system audio
     # (the others). The result is a transcript with labelled turns.
     others_audio: np.ndarray | None = None
@@ -150,11 +127,6 @@ class Stream:
         self._tracks = [_Track() for _ in range(tracks)]
         self._on_progress = on_progress or (lambda _seconds: None)
         self.cancelled = False
-        # The local model the first chunk used. Later chunks use it too, even if
-        # another model is picked in Settings mid-recording; that one is for the
-        # next recording.
-        self.model = None
-        self.model_name: str | None = None
         # Telling the others apart; turned off for the stream if the speaker model fails.
         self._speakers = self.is_call and request.speakers
 
@@ -193,14 +165,12 @@ class Stream:
     def _transcribe(self, state: _Track, chunk: Chunk, audio: np.ndarray) -> None:
         t, request = self._transcriber, self.request
         prompt = context_prompt(request.vocabulary, state.context)
-        if request.engine != "cloud" and self.model is None:
-            self.model, self.model_name = t._loaded_model(), t.model_name
         for delay in (*RETRY_DELAYS, None):
             try:
                 if self.is_call:
-                    found = t._call_segments(request, audio, prompt, self.model)
+                    found = t._call_segments(request, audio, prompt)
                 else:
-                    text = t._text(request, audio, prompt, self.model)
+                    text = t._text(request, audio, prompt)
                 break
             except cloud.CloudError as exc:
                 if not exc.retryable or delay is None or self.cancelled:
@@ -263,19 +233,13 @@ class Transcriber:
     def __init__(self, on_status: StatusCallback) -> None:
         self._on_status = on_status
         self._jobs: queue.Queue = queue.Queue()
-        self._model = None
-        self._model_name: str | None = None
-        self._load_error: str | None = None
         self._speaker_models: speakers.SpeakerModel | None = None
         self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
         self._thread.start()
 
-    @property
-    def model_name(self) -> str | None:
-        return self._model_name
-
-    def load_model(self, name: str) -> None:
-        self._jobs.put(("load", name))
+    def use(self, engine: Engine) -> None:
+        """Load ``engine`` (once) before the jobs queued after this."""
+        self._jobs.put(("load", engine))
 
     def transcribe(self, request: Request, on_done: ResultCallback) -> None:
         self._jobs.put(("transcribe", request, on_done))
@@ -309,45 +273,19 @@ class Transcriber:
             except Exception:  # keep the worker alive no matter what
                 log.exception("Transcriber job failed")
 
-    def _load(self, name: str) -> None:
-        if name == self._model_name and self._model is not None:
+    def _load(self, engine: Engine) -> None:
+        if engine.loaded:
+            self._on_status("Ready")
             return
-        self._model = None
-        self._model_name = None
-        self._load_error = None
-        self._on_status(f"Loading {name} model…")
+        engine.load_error = None
         try:
-            # Imported here: it pulls in CTranslate2, which takes a moment, and
-            # the window should appear immediately.
-            from faster_whisper import WhisperModel
-
-            kwargs = {"device": "cpu", "compute_type": "int8"}
-            model = None
-            # Offline-first: use a local copy without touching the network.
-            for root in model_roots():
-                try:
-                    model = WhisperModel(
-                        name, download_root=str(root), local_files_only=True, **kwargs
-                    )
-                    break
-                except Exception:
-                    continue
-            if model is None:
-                self._on_status(f"Downloading {name} model (one time only)…")
-                model = WhisperModel(name, download_root=str(models_dir()), **kwargs)
-            # Warm-up so the first real dictation isn't slower than the rest.
-            segments, _ = model.transcribe(np.zeros(8000, dtype=np.float32), language="en")
-            list(segments)
-        except Exception as exc:
-            log.exception("Failed to load model %s", name)
-            self._load_error = (
-                f"Couldn't load the {name} model. The first use of each model needs an "
-                f"internet connection to download it. ({exc})"
-            )
+            engine.load(self._on_status)
+        except EngineError as exc:
+            engine.load_error = str(exc)
             self._on_status("Model failed to load")
             return
-        self._model = model
-        self._model_name = name
+        engine.loaded = True
+        log.info("Speech engine ready: %s", engine.describe())
         self._on_status("Ready")
 
     def _transcribe(self, request: Request, on_done: ResultCallback) -> None:
@@ -355,10 +293,8 @@ class Transcriber:
         try:
             if request.is_call:
                 text = self._transcribe_call(request)
-            elif request.engine == "cloud":
-                text = self._transcribe_cloud(request)
             else:
-                text = self._transcribe_local(request)
+                text = self._text(request, request.audio)
         except cloud.CloudError as exc:
             on_done(None, str(exc))
             return
@@ -368,34 +304,16 @@ class Transcriber:
             return
         on_done(text, None)
 
-    def _transcribe_local(self, request: Request) -> str:
-        return self._text(request, request.audio)
+    @staticmethod
+    def _engine(request: Request) -> Engine:
+        if request.engine is None:
+            raise RuntimeError("No speech engine was chosen")
+        return request.engine
 
-    def _text(
-        self,
-        request: Request,
-        audio: np.ndarray,
-        prompt: str | None = None,
-        model=None,  # noqa: ANN001
-    ) -> str:
-        """The text of a dictation (or a chunk of one).
-
-        ``prompt`` defaults to the vocabulary, ``model`` to the loaded one.
-        """
+    def _text(self, request: Request, audio: np.ndarray, prompt: str | None = None) -> str:
+        """The text of a dictation (or a chunk of one). ``prompt`` defaults to the vocabulary."""
         prompt = prompt if prompt is not None else request.vocabulary.strip() or None
-        if request.engine == "cloud":
-            return cloud.transcribe(
-                audio,
-                base_url=request.cloud_base_url,
-                model=request.cloud_model,
-                api_key=self._api_key(request),
-                language=whisper_language(request.language),
-                prompt=prompt,
-            )
-        model = model or self._loaded_model()
-        options = {**self._local_options(request), "initial_prompt": prompt}
-        segments, _ = model.transcribe(audio, **options)
-        return "".join(segment.text for segment in segments).strip()
+        return self._engine(request).text(audio, prompt, whisper_language(request.language))
 
     def _speaker_model(self) -> speakers.SpeakerModel:
         """The model that tells voices apart, loaded (or downloaded once) on first use."""
@@ -421,11 +339,6 @@ class Transcriber:
         return hf_hub_download(
             speakers.MODEL_REPO, speakers.MODEL_FILE, cache_dir=str(models_dir())
         )
-
-    def _loaded_model(self):  # noqa: ANN202
-        if self._model is None:
-            raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
-        return self._model
 
     def _transcribe_call(self, request: Request) -> str:
         tracks = (("your side", request.audio), ("the other side", request.others_audio))
@@ -454,80 +367,11 @@ class Transcriber:
         return speakers.label_segments(segments, windows, speakers.cluster(prints))
 
     def _call_segments(
-        self,
-        request: Request,
-        audio: np.ndarray,
-        prompt: str | None = None,
-        model=None,  # noqa: ANN001
+        self, request: Request, audio: np.ndarray, prompt: str | None = None
     ) -> list[calls.Segment]:
         """One call track's segments, split at long pauses and with their loudness."""
-        # Split first, so the other side's replies fall between the pieces.
-        pieces = [
-            p
-            for s in self._segments(request, audio, prompt, model)
-            for p in calls.split_at_pauses(s)
-        ]
-        return [replace(p, level=calls.segment_level(audio, p.start, p.end)) for p in pieces]
-
-    def _segments(
-        self,
-        request: Request,
-        audio: np.ndarray,
-        prompt: str | None = None,
-        model=None,  # noqa: ANN001
-    ) -> list[calls.Segment]:
-        """Timestamped segments of one track, with word times where available."""
         prompt = prompt if prompt is not None else request.vocabulary.strip() or None
-        if request.engine != "cloud":
-            model = model or self._loaded_model()
-            options = {
-                **self._local_options(request),
-                "initial_prompt": prompt,
-                "word_timestamps": True,
-            }
-            segments, _ = model.transcribe(audio, **options)
-            return [
-                calls.Segment(
-                    s.start,
-                    s.end,
-                    s.text,
-                    words=tuple((w.start, w.end, w.word) for w in getattr(s, "words", None) or ()),
-                )
-                for s in segments
-            ]
-        key = self._api_key(request)
-        out = []
-        # In pieces small enough to upload, with their times moved back into place.
-        for a, b in calls.chunk_bounds(audio):
-            offset = a / SAMPLE_RATE
-            for s, e, t, words in cloud.transcribe_segments(
-                audio[a:b],
-                base_url=request.cloud_base_url,
-                model=request.cloud_model,
-                api_key=key,
-                language=whisper_language(request.language),
-                prompt=prompt,
-            ):
-                shifted = tuple((ws + offset, we + offset, wt) for ws, we, wt in words)
-                out.append(calls.Segment(s + offset, e + offset, t, words=shifted))
-        return out
-
-    @staticmethod
-    def _local_options(request: Request) -> dict:
-        return {
-            "language": whisper_language(request.language),
-            "initial_prompt": request.vocabulary.strip() or None,
-            "vad_filter": True,  # skip silence; reduces hallucinated text
-            "condition_on_previous_text": False,
-            "beam_size": 5,
-        }
-
-    @staticmethod
-    def _api_key(request: Request) -> str:
-        key = cloud.get_api_key(request.cloud_base_url)
-        if not key:
-            raise cloud.CloudError("No API key set. Add one in Settings, or switch to Local.")
-        return key
-
-    def _transcribe_cloud(self, request: Request) -> str:
-        return self._text(request, request.audio)
+        found = self._engine(request).segments(audio, prompt, whisper_language(request.language))
+        # Split first, so the other side's replies fall between the pieces.
+        pieces = [p for s in found for p in calls.split_at_pauses(s)]
+        return [replace(p, level=calls.segment_level(audio, p.start, p.end)) for p in pieces]

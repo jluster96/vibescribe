@@ -16,7 +16,8 @@ def test_defaults_when_missing(path):
     s = store.load(path)
     assert s == Settings()
     assert s.hotkey == DEFAULT_HOTKEY
-    assert s.engine == "local"
+    assert s.engine == "faster-whisper"
+    assert s.use_gpu is False
 
 
 def test_round_trip(path):
@@ -51,7 +52,19 @@ def test_invalid_values_are_replaced(path):
     assert s.hotkey == DEFAULT_HOTKEY
     assert s.model == Settings().model
     assert s.language == Settings().language
-    assert s.engine == "local"
+    assert s.engine == "faster-whisper"
+
+
+@pytest.mark.parametrize(("saved", "loaded"), [("local", "faster-whisper"), ("cloud", "cloud")])
+def test_engine_ids_from_older_versions(saved, loaded):
+    assert Settings.from_dict({"engine": saved}).engine == loaded
+
+
+def test_an_engine_that_is_not_available_falls_back(monkeypatch):
+    from vibescribe.engines import CloudEngine
+
+    monkeypatch.setattr(CloudEngine, "available", classmethod(lambda cls: False))
+    assert Settings.from_dict({"engine": "cloud"}).engine == "faster-whisper"
 
 
 def test_migrates_legacy_settings(path, tmp_path):

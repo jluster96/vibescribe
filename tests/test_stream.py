@@ -8,6 +8,7 @@ import pytest
 from vibescribe import cloud
 from vibescribe import transcriber as tr
 from vibescribe.chunker import Chunk
+from vibescribe.engines import CloudEngine, FasterWhisperEngine
 
 RATE = 16_000
 
@@ -40,6 +41,13 @@ def t():
     transcriber.shutdown()
 
 
+def local(model, name="base"):
+    """A faster-whisper engine with a stand-in model, as if loaded."""
+    engine = FasterWhisperEngine(name)
+    engine._model, engine.loaded = model, True
+    return engine
+
+
 def finish(stream):
     done = threading.Event()
     result = {}
@@ -54,45 +62,42 @@ def finish(stream):
 
 
 def test_dictation_chunks_join_in_order_with_context(t):
-    t._model = ChunkModel()
+    model = ChunkModel()
     progress = []
-    stream = t.stream(tr.Request(vocabulary="Kubernetes"), on_progress=progress.append)
+    stream = t.stream(
+        tr.Request(engine=local(model), vocabulary="Kubernetes"), on_progress=progress.append
+    )
     stream.add(0, Chunk(0.0, loud(8)))
     stream.add(0, Chunk(8.0, loud(6)))
     assert finish(stream) == {"text": "part 1. part 2.", "err": None}
     # The second chunk is told how the first one ended, after the vocabulary.
-    assert t._model.prompts == ["Kubernetes", "Kubernetes part 1."]
+    assert model.prompts == ["Kubernetes", "Kubernetes part 1."]
     assert progress == [8.0, 14.0]
 
 
-def test_a_stream_keeps_the_model_its_first_chunk_used(t):
+def test_a_stream_keeps_the_engine_it_started_with(t):
     first, second = ChunkModel(), ChunkModel()
-    t._model, t._model_name = first, "base"
-    stream = t.stream(tr.Request())
+    stream = t.stream(tr.Request(engine=local(first, "base")))
     stream.add(0, Chunk(0.0, loud(8)))
-
-    def switch():  # another model picked in Settings mid-recording
-        t._model, t._model_name = second, "small"
-
-    t._put(("run", switch))
+    t.use(local(second, "small"))  # another model picked in Settings mid-recording
     stream.add(0, Chunk(8.0, loud(8)))
     assert finish(stream)["text"] == "part 1. part 2."
     assert len(first.prompts) == 2 and second.prompts == []
-    assert stream.model_name == "base"
+    assert stream.request.engine.model_name == "base"
 
 
 def test_silent_chunks_are_not_sent(t):
-    t._model = ChunkModel()
-    stream = t.stream(tr.Request())
+    model = ChunkModel()
+    stream = t.stream(tr.Request(engine=local(model)))
     stream.add(0, Chunk(0.0, np.zeros(8 * RATE, np.float32)))
     stream.add(0, Chunk(8.0, loud(3)))
     assert finish(stream)["text"] == "part 1."
-    assert len(t._model.prompts) == 1
+    assert len(model.prompts) == 1
 
 
 def test_call_chunks_land_on_the_call_timeline(t):
-    t._model = ChunkModel()
-    stream = t.stream(tr.Request(), tracks=2)
+    model = ChunkModel()
+    stream = t.stream(tr.Request(engine=local(model)), tracks=2)
     stream.add(0, Chunk(0.0, loud(25)))  # part 1 at 0:00
     stream.add(1, Chunk(0.0, loud(25)))  # part 2 at 0:00
     stream.add(0, Chunk(25.0, loud(20)))  # part 3 at 0:25
@@ -102,24 +107,24 @@ def test_call_chunks_land_on_the_call_timeline(t):
 
 
 def test_cancel_skips_the_chunks_still_waiting(t):
-    t._model = ChunkModel()
+    model = ChunkModel()
     gate = threading.Event()
     t._put(("run", gate.wait))  # hold the worker until the stream is cancelled
-    stream = t.stream(tr.Request())
+    stream = t.stream(tr.Request(engine=local(model)))
     stream.add(0, Chunk(0.0, loud(5)))
     stream.cancel()
     gate.set()
     assert finish(stream) == {"text": None, "err": None}
-    assert t._model.prompts == []
+    assert model.prompts == []
 
 
 def cloud_request():
-    return tr.Request(engine="cloud")
+    return tr.Request(engine=CloudEngine())
 
 
 def test_a_failed_cloud_chunk_is_tried_again(t, monkeypatch):
     monkeypatch.setattr(tr, "RETRY_DELAYS", (0.0, 0.0))
-    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
     attempts = []
 
     def flaky(audio, **kwargs):
@@ -128,7 +133,7 @@ def test_a_failed_cloud_chunk_is_tried_again(t, monkeypatch):
             raise cloud.CloudError("Couldn't reach the API", retryable=True)
         return "Got it."
 
-    monkeypatch.setattr(tr.cloud, "transcribe", flaky)
+    monkeypatch.setattr(cloud, "transcribe", flaky)
     stream = t.stream(cloud_request())
     stream.add(0, Chunk(0.0, loud(5)))
     assert finish(stream) == {"text": "Got it.", "err": None}
@@ -137,7 +142,7 @@ def test_a_failed_cloud_chunk_is_tried_again(t, monkeypatch):
 
 def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
     monkeypatch.setattr(tr, "RETRY_DELAYS", (0.0,))
-    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
     calls = []
 
     def second_fails(audio, **kwargs):
@@ -146,7 +151,7 @@ def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
             raise cloud.CloudError("API error 500: boom", retryable=True)
         return f"Chunk {len(calls)}."
 
-    monkeypatch.setattr(tr.cloud, "transcribe", second_fails)
+    monkeypatch.setattr(cloud, "transcribe", second_fails)
     stream = t.stream(cloud_request())
     for start in (0.0, 8.0, 16.0):
         stream.add(0, Chunk(start, loud(8)))
@@ -154,14 +159,14 @@ def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
 
 
 def test_a_bad_key_is_not_retried_and_reported_when_nothing_worked(t, monkeypatch):
-    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
     attempts = []
 
     def rejected(audio, **kwargs):
         attempts.append(1)
         raise cloud.CloudError("The API key was rejected (401). Check it in Settings.")
 
-    monkeypatch.setattr(tr.cloud, "transcribe", rejected)
+    monkeypatch.setattr(cloud, "transcribe", rejected)
     stream = t.stream(cloud_request())
     stream.add(0, Chunk(0.0, loud(5)))
     stream.add(0, Chunk(5.0, loud(5)))
@@ -178,11 +183,11 @@ def test_a_failed_call_chunk_is_marked_in_that_sides_turn(t, monkeypatch):
                 raise RuntimeError("out of memory")
             return super().transcribe(audio, **kwargs)
 
-    t._model = FailsOnOthers()
+    model = FailsOnOthers()
     you = loud(25)
     others = loud(25)
     others[0] = 0.0
-    stream = t.stream(tr.Request(), tracks=2)
+    stream = t.stream(tr.Request(engine=local(model)), tracks=2)
     stream.add(0, Chunk(0.0, you))
     stream.add(1, Chunk(0.0, others))
     assert finish(stream)["text"] == (
@@ -262,10 +267,10 @@ def two_voices(first_loud, seconds=10):
 
 
 def test_others_are_labelled_consistently_across_chunks(t):
-    t._model = TwoVoiceModel()
+    model = TwoVoiceModel()
     voices = LoudnessVoices()
     t._speaker_model = lambda: voices
-    stream = t.stream(tr.Request(speakers=True), tracks=2)
+    stream = t.stream(tr.Request(engine=local(model), speakers=True), tracks=2)
     stream.add(1, Chunk(0.0, two_voices(first_loud=True)))  # loud, then quiet
     stream.add(1, Chunk(10.0, two_voices(first_loud=False)))  # quiet, then loud
     text = finish(stream)["text"]
@@ -279,31 +284,34 @@ def test_others_are_labelled_consistently_across_chunks(t):
 
 
 def test_speakers_off_keeps_others(t):
-    t._model = TwoVoiceModel()
+    model = TwoVoiceModel()
     t._speaker_model = lambda: pytest.fail("not used when the setting is off")
-    stream = t.stream(tr.Request(speakers=False), tracks=2)
+    stream = t.stream(tr.Request(engine=local(model), speakers=False), tracks=2)
     stream.add(1, Chunk(0.0, two_voices(first_loud=True)))
     assert finish(stream)["text"] == "[00:00:00] Others:\nFirst second."
 
 
 def test_a_speaker_model_that_fails_leaves_others(t):
-    t._model = TwoVoiceModel()
+    model = TwoVoiceModel()
 
     def broken():
         raise OSError("no internet for the first download")
 
     t._speaker_model = broken
-    stream = t.stream(tr.Request(speakers=True), tracks=2)
+    stream = t.stream(tr.Request(engine=local(model), speakers=True), tracks=2)
     stream.add(1, Chunk(0.0, two_voices(first_loud=True)))
     stream.add(1, Chunk(10.0, two_voices(first_loud=False)))
     assert finish(stream)["text"] == "[00:00:00] Others:\nFirst second. First second."
 
 
 def test_transcribe_again_labels_the_others_too(t):
-    t._model = TwoVoiceModel()
+    model = TwoVoiceModel()
     t._speaker_model = LoudnessVoices
     request = tr.Request(
-        audio=np.zeros(0, np.float32), others_audio=two_voices(first_loud=False), speakers=True
+        audio=np.zeros(0, np.float32),
+        others_audio=two_voices(first_loud=False),
+        engine=local(model),
+        speakers=True,
     )
     done = threading.Event()
     result = {}

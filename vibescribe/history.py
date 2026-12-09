@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from vibescribe import engines
 from vibescribe.paths import app_data_dir
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ KINDS = ("dictation", "call")
 class Entry:
     text: str
     timestamp: float = field(default_factory=time.time)  # seconds since the epoch
-    engine: str = "local"
+    engine: str = engines.DEFAULT_ENGINE
     model: str = ""
     duration: float = 0.0  # seconds of audio
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -48,7 +49,8 @@ class Entry:
         return cls(
             text=text,
             timestamp=float(data.get("timestamp", 0.0)),
-            engine=str(data.get("engine", "local")),
+            # Entries from before engine ids say "local" (or nothing) for faster-whisper.
+            engine=str(engines.migrate_id(data.get("engine", engines.DEFAULT_ENGINE))),
             model=str(data.get("model", "")),
             duration=float(data.get("duration", 0.0)),
             id=str(data.get("id") or uuid.uuid4().hex),
@@ -102,7 +104,7 @@ def describe(entry: Entry) -> str:
     if entry.duration >= 1:
         parts.append(format_duration(entry.duration))
     if entry.model:
-        parts.append(f"{entry.model} model" if entry.engine == "local" else entry.model)
+        parts.append(engines.describe_model(entry.engine, entry.model))
     return " · ".join(parts)
 
 

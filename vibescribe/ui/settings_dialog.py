@@ -11,11 +11,11 @@ from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from vibescribe import cloud
+from vibescribe import cloud, engines
+from vibescribe.engines import local_whisper
 from vibescribe.hotkeys import display_hotkey
 from vibescribe.models import LANGUAGES, MODELS
 from vibescribe.paths import visible_app_data_dir
-from vibescribe.settings import ENGINES
 from vibescribe.ui import theme
 from vibescribe.ui.widgets import ToggleSwitch
 
@@ -191,11 +191,11 @@ class SettingsDialog:
         section("Transcription")
         self.engine_var = tk.StringVar(value=s.engine)
         engine_frame = ttk.Frame(body)
-        for value, label in ENGINES.items():
+        for engine in engines.available_engines():
             ttk.Radiobutton(
                 engine_frame,
-                text=label,
-                value=value,
+                text=engine.label,
+                value=engine.id,
                 variable=self.engine_var,
                 command=self._on_engine,
             ).pack(side="left", padx=(0, 16))
@@ -243,6 +243,16 @@ class SettingsDialog:
             text="Runs on this computer. Audio never leaves it.",
             style="Muted.TLabel",
         ).grid(row=2, column=1, sticky="w")
+        self.device_info = ttk.Label(self.local_frame, style="Muted.TLabel", wraplength=380)
+        if local_whisper.gpu_supported():  # no CUDA on macOS
+            ToggleSwitch(
+                self.local_frame,
+                "Use NVIDIA GPU (much faster with larger models)",
+                value=s.use_gpu,
+                command=lambda value: self._update(use_gpu=value),
+                font=(app.font_family, 10),
+            ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+            self.device_info.grid(row=4, column=1, sticky="w", pady=(2, 0))
 
         # Cloud engine options
         self.cloud_frame = ttk.Frame(body)
@@ -312,6 +322,7 @@ class SettingsDialog:
 
         self._refresh_model_info()
         self._refresh_key_status()
+        self.refresh_engine_status()
         self._show_engine_options()
         self.win.update_idletasks()
         self._center()
@@ -331,8 +342,13 @@ class SettingsDialog:
             y = (root.winfo_screenheight() - h) // 2
         self.win.geometry(f"+{max(0, x)}+{max(0, y)}")
 
+    def refresh_engine_status(self) -> None:
+        """Say what the local model runs on; called again when the engine's status changes."""
+        self.device_info.configure(text=local_whisper.device_status(self.app.engine))
+
     def _show_engine_options(self) -> None:
-        local = self.engine_var.get() == "local"
+        kind = engines.engine_class(self.engine_var.get())
+        local = kind is not None and kind.local
         (self.cloud_frame if local else self.local_frame).grid_remove()
         (self.local_frame if local else self.cloud_frame).grid(
             row=self.engine_row, column=0, columnspan=3, sticky="ew"
