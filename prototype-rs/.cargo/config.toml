@@ -1,0 +1,7 @@
+# whisper.cpp is built by the cmake crate. On MSVC, when no generator is named,
+# it replaces CMake's release flags (/O2 /Ob2 /DNDEBUG) with the cc crate's,
+# which have no optimization switch: whisper.cpp was compiled with /Od and ran
+# about 20x slower. Naming the generator keeps CMake's own flags.
+# (cmake 0.1.58, src/lib.rs: "this *overrides* things like the optimization flags")
+[env]
+CMAKE_GENERATOR_x86_64_pc_windows_msvc = "Visual Studio 17 2022"

@@ -37,12 +37,20 @@ bindings), as well as Rust 1.88 or newer with the MSVC toolchain.
    winget install Kitware.CMake LLVM.LLVM
    ```
 
-3. **C++ compiler.** The MSVC compiler from Visual Studio 2019 Build Tools (already on this PC)
-   should work. If the build fails in CMake, add the **Desktop development with C++** workload
-   to Visual Studio 2022 in the Visual Studio Installer.
+3. **C++ compiler:** Visual Studio 2022 with the **Desktop development with C++** workload
+   (Visual Studio Installer → Modify). It has to be a *complete* install: CMake and clang ignore
+   one whose setup is paused or broken, even if `cl.exe` is on disk. Check with
+   `vswhere -all -format text` (in `C:\Program Files (x86)\Microsoft Visual Studio\Installer`):
+   the instance should show `isComplete: 1`.
 
 Open a new terminal so the `PATH` changes apply, then check `cargo --version` (1.88 or newer)
 and `cmake --version`.
+
+[`.cargo/config.toml`](.cargo/config.toml) names the CMake generator (Visual Studio 17 2022).
+Without it, the `cmake` crate replaces CMake's release flags with ones that have no `/O2`, and
+whisper.cpp comes out unoptimized and about 7× slower. With another Visual Studio version,
+change the generator there. After changing it, delete `target\release\build\whisper-rs-sys`,
+because CMake refuses to reuse a build folder made with a different generator.
 
 On macOS: `xcode-select --install`, `brew install cmake`, and rustup from
 [rustup.rs](https://rustup.rs). Metal is on by default.
@@ -102,10 +110,30 @@ this folder, and reports its size in the run summary.
 - [x] **Language selection**: `set_language`, including `"auto"`.
 - [x] **VAD**: built into whisper.cpp (Silero, `enable_vad` + `set_vad_model_path`). It needs a
       separate small model file, about 1 MB.
-- [ ] **Binary size**: _fill in_
-- [ ] **Startup time**: _fill in_
-- [ ] **Transcription speed** (CPU, and Metal on a Mac): _fill in_
-- [ ] **Effort to reach feature parity**: _estimate once the numbers are in_
+- [x] **Binary size**, **startup time** and **CPU transcription speed**: see Results.
+- [ ] **Metal on an Apple Silicon Mac**: not measured yet.
+- [ ] **Effort to reach feature parity**: not estimated yet.
+
+## Results
+
+Windows 11, Intel Core i9-13900H, CPU only, 4 threads, the `base` model (the app's default).
+The audio is 14.9 s of Windows text-to-speech, and both engines transcribed it word for word.
+
+| | Python (faster-whisper, int8) | Rust (whisper.cpp, f16) | Rust (whisper.cpp, q8_0) |
+|---|---|---|---|
+| Startup to ready | 5.3–5.8 s | 2.3 s | 2.0 s |
+| Transcription (median of 3) | **1.41–1.49 s** | 2.67 s | 2.29 s |
+| Real-time factor | 0.10 | 0.18 | 0.15 |
+| Program size | ~265 MB (PyInstaller) | **1.7 MB** | **1.7 MB** |
+| Model size | ~145 MB | 148 MB | 82 MB |
+
+- **Size:** a Rust build is about 150× smaller. The CI builds are about the same size on macOS
+  with Metal.
+- **Startup:** Rust is ready 3× sooner. Most of its 2 s is the warm-up pass over silence, which
+  a real app would run in the background with the window already up. The model itself loads in
+  0.2–0.3 s.
+- **Speed:** on the CPU, faster-whisper (CTranslate2) is about **1.5× faster** than whisper.cpp,
+  even with the 8-bit model. A rewrite doesn't make Windows CPU transcription faster.
 
 ## Notes from building it
 

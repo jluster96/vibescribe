@@ -41,12 +41,26 @@ VAD_REPO, VAD_FILE = "ggml-org/whisper-vad", "ggml-silero-v5.1.2.bin"
 
 # Run in a child process, so its startup includes Python and the imports.
 PYTHON_CHILD = r"""
-import json, sys, time
+import json, sys, time, wave
 t0 = time.perf_counter()
 import numpy as np
 from faster_whisper import WhisperModel
-from faster_whisper.audio import decode_audio
 t_import = time.perf_counter()
+
+def read_wav(path):
+    # 16-bit PCM, as `vibescribe-rs run --save-wav` writes. Like the app, this
+    # hands faster-whisper a float array (its decode_audio needs PyAV).
+    with wave.open(path) as w:
+        if w.getsampwidth() != 2:
+            sys.exit("compare.py needs a 16-bit PCM WAV")
+        rate, channels = w.getframerate(), w.getnchannels()
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    audio = data.reshape(-1, channels).mean(axis=1).astype(np.float32) / 32768
+    if rate != 16000:
+        n = int(len(audio) * 16000 / rate)
+        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
+    return audio.astype(np.float32)
+
 name, wav, threads, runs = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=threads)
 t_load = time.perf_counter()
@@ -54,7 +68,7 @@ list(model.transcribe(np.zeros(8000, dtype=np.float32), language="en")[0])
 t_ready = time.perf_counter()
 times, text, audio_s = [], "", 0.0
 if wav:
-    audio = decode_audio(wav)
+    audio = read_wav(wav)
     audio_s = len(audio) / 16000
     for _ in range(runs):
         t = time.perf_counter()
