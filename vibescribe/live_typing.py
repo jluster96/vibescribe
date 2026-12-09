@@ -13,6 +13,7 @@ No Tk or pynput here, so it's tested without a display.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from dataclasses import dataclass
 
@@ -64,7 +65,8 @@ class Finish:
     ``"wait"`` (a modifier is down: ask again in a moment; ``text`` is what's
     left, to copy if it stays down) or ``"copy"`` (typing can't finish it:
     copy ``text`` instead, ``reason`` says why). What's copied is the part not
-    typed yet, or the whole transcript if it doesn't follow on from what was.
+    typed yet, with the space that joins it to what was, so pasting it right
+    after gives the transcript; or all of it if it doesn't follow on.
     """
 
     action: str
@@ -115,12 +117,18 @@ class LiveTyper:
         self.typed += text
         return text
 
-    def not_typed(self, text: str) -> None:
-        """``text``, from ``take``, couldn't be typed after all: stop, and leave it
-        in what's still to do, so it's copied at the end."""
+    def not_typed(self, text: str, focus_changed: bool = False) -> None:
+        """The end of what was taken, ``text``, couldn't be typed after all: stop,
+        and leave it in what's still to do, so it's copied at the end."""
         if text and self.typed.endswith(text):
             self.typed = self.typed[: -len(text)]
-        self.stop()
+        self.stop(focus_changed)
+
+    def rest(self, transcript: str) -> str:
+        """What's still to do of ``transcript``: all of it if it doesn't follow on."""
+        if transcript.startswith(self.typed):
+            return transcript[len(self.typed) :]
+        return transcript
 
     def stop(self, focus_changed: bool = False) -> None:
         """Type nothing more, such as when the recording is cancelled."""
@@ -143,13 +151,18 @@ class LiveTyper:
             if not self.focus_changed:
                 log.info("Live typing: the focused window changed (%s to %s)", self.window, window)
             self.stop(focus_changed=True)
-            return Finish("copy", rest.strip(), reason="focus")
+            return Finish("copy", rest, reason="focus")
         if self.stopped:
             log.info("Live typing: stopped before the end, so the rest is copied")
-            return Finish("copy", rest.strip(), reason="stopped")
+            return Finish("copy", rest, reason="stopped")
         if modifiers_held:
-            return Finish("wait", rest.strip())
+            return Finish("wait", rest)
         self.typed = transcript
         self._pending = ""
         self.stopped = True
         return Finish("type", rest)
+
+
+def words(text: str) -> list[str]:
+    """``text`` in pieces to type one by one, each a word and the spaces before it."""
+    return re.findall(r"\s*\S+|\s+$", text)

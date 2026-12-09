@@ -1,5 +1,5 @@
 from vibescribe.calls import failed_note
-from vibescribe.live_typing import LiveTyper
+from vibescribe.live_typing import LiveTyper, words
 
 APP, OTHER = "editor", "browser"
 
@@ -46,7 +46,7 @@ def test_held_modifier_holds_text_back():
     assert t.take(APP, modifiers_held=True) == ""
     assert t.take(APP, modifiers_held=False) == "One. Two."
     wait = t.finish("One. Two. Three.", APP, modifiers_held=True)
-    assert (wait.action, wait.text) == ("wait", "Three.")  # copied if it stays down
+    assert (wait.action, wait.text) == ("wait", " Three.")  # copied if it stays down
     end = t.finish("One. Two. Three.", APP, modifiers_held=False)
     assert end.text == " Three."
 
@@ -60,8 +60,8 @@ def test_focus_change_stops_typing_and_copies_at_the_end():
     t.add("Three.")
     assert t.take(APP, False) == ""  # stays stopped, even back in the first window
     end = t.finish("One. Two. Three.", APP, False)
-    # Only what wasn't typed is copied, so it can be pasted after it.
-    assert (end.action, end.text, end.reason) == ("copy", "Two. Three.", "focus")
+    # Only what wasn't typed is copied, with its joining space, to paste after it.
+    assert (end.action, end.text, end.reason) == ("copy", " Two. Three.", "focus")
 
 
 def test_focus_change_at_the_end():
@@ -69,7 +69,7 @@ def test_focus_change_at_the_end():
     t.add("One.")
     t.take(APP, False)
     end = t.finish("One. Two.", OTHER, False)
-    assert (end.action, end.text) == ("copy", "Two.")
+    assert (end.action, end.text) == ("copy", " Two.")
 
 
 def test_focus_change_after_everything_was_typed_needs_no_copy():
@@ -89,7 +89,7 @@ def test_cancel_types_nothing_more():
     t.add("Two.")
     assert t.take(APP, False) == ""
     end = t.finish("One. Two.", APP, False)
-    assert (end.reason, end.text) == ("stopped", "Two.")
+    assert (end.reason, end.text) == ("stopped", " Two.")
 
 
 def test_a_transcript_that_does_not_continue_the_typed_text_is_copied():
@@ -140,4 +140,21 @@ def test_a_chunk_that_could_not_be_typed_is_copied_at_the_end():
     text = t.take(APP, False)
     t.not_typed(text)  # typing it failed
     end = t.finish("One. Two. Three.", APP, False)
-    assert (end.action, end.text) == ("copy", "Two. Three.")
+    assert (end.action, end.text) == ("copy", " Two. Three.")
+
+
+def test_words_split_a_chunk_without_losing_anything():
+    for text in ["", "One.", " Two words.", "Spaces  inside ", "  "]:
+        assert "".join(words(text)) == text
+    assert words(" Two words.") == [" Two", " words."]
+
+
+def test_switching_windows_mid_chunk_leaves_the_rest_to_copy():
+    t = LiveTyper(APP)
+    t.add("One two three.")
+    text = t.take(APP, False)
+    pieces = words(text)
+    t.not_typed("".join(pieces[1:]), focus_changed=True)  # only "One" was typed
+    assert t.typed == "One"
+    end = t.finish("One two three. Four.", OTHER, False)
+    assert (end.action, end.text, end.reason) == ("copy", " two three. Four.", "focus")

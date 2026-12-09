@@ -25,7 +25,7 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, chunker, engines, levels
+from vibescribe import audio, calls, chunker, engines, levels, live_typing
 from vibescribe import settings as settings_store
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
@@ -787,13 +787,22 @@ class MainWindow:
         # What's typed reaches the global listener too: don't let a typed
         # character that is the hotkey stop the recording.
         self.hotkeys.ignore_injected(TYPING_IGNORE_SECONDS + len(text) / 50)
+        pieces = live_typing.words(text)
+        i = 0
         try:
             from pynput.keyboard import Controller
 
-            Controller().type(text)
+            keyboard = Controller()
+            for i, piece in enumerate(pieces):
+                # A word at a time, so switching windows mid-chunk stops it in time.
+                if foreground_window() != typer.window:
+                    log.info("Live typing stopped mid-chunk: the focused window changed")
+                    typer.not_typed("".join(pieces[i:]), focus_changed=True)
+                    return False
+                keyboard.type(piece)
         except Exception:
             log.exception("Live typing failed")
-            typer.not_typed(text)  # copied with the rest at the end
+            typer.not_typed("".join(pieces[i:]))  # copied with the rest at the end
             return False
         finally:
             self.hotkeys.ignore_injected(TYPING_IGNORE_SECONDS)
@@ -819,7 +828,9 @@ class MainWindow:
             log.info("Live typing: a modifier key stayed down, so the rest is copied")
         typer.stop()
         # The part not typed (or all of it, if nothing was).
-        rest = end.text or text
+        rest = typer.rest(text) or text
+        if typer.focus_changed:
+            end = replace(end, reason="focus")
         self._cancel_clipboard_restore()
         self.root.clipboard_clear()
         self.root.clipboard_append(rest)
