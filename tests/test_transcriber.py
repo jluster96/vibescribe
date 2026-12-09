@@ -106,6 +106,49 @@ def test_call_transcript_labels_both_sides():
     t.shutdown()
 
 
+class Word:
+    def __init__(self, start, end, word):
+        self.start, self.end, self.word = start, end, word
+
+
+class OneLongSegmentModel:
+    """The mic track as one segment either side of a silence, as Whisper's VAD gives it."""
+
+    def __init__(self):
+        self.options = []
+
+    def transcribe(self, audio, **kwargs):
+        self.options.append(kwargs)
+        if audio[0] > 0:
+            segment = TimedSegment(0.0, 11.0, " Testing, one two. Testing, three four.")
+            segment.words = [
+                Word(0.0, 0.6, " Testing,"),
+                Word(0.7, 1.0, " one"),
+                Word(1.1, 1.5, " two."),
+                Word(9.0, 9.6, " Testing,"),
+                Word(9.7, 10.2, " three"),
+                Word(10.3, 11.0, " four."),
+            ]
+            return iter([segment]), None
+        return iter([TimedSegment(4.0, 7.0, " Some video audio.")]), None
+
+
+def test_call_splits_a_segment_around_the_other_side():
+    t = tr.Transcriber(on_status=lambda s: None)
+    model = t._model = OneLongSegmentModel()
+    you = np.zeros(16_000 * 12, np.float32)
+    you[0] = 0.1
+    others = np.zeros(16_000 * 12, np.float32)
+    result = run(t, tr.Request(audio=you, others_audio=others))
+    assert result["text"] == (
+        "[00:00:00] You:\nTesting, one two.\n\n"
+        "[00:00:04] Others:\nSome video audio.\n\n"
+        "[00:00:09] You:\nTesting, three four."
+    )
+    assert all(o["word_timestamps"] for o in model.options)
+    t.shutdown()
+
+
 def test_call_with_nothing_played_skips_the_other_track():
     t = tr.Transcriber(on_status=lambda s: None)
     t._model = TwoTrackModel()
@@ -123,7 +166,8 @@ def test_cloud_call_shifts_chunk_times(monkeypatch):
 
     def fake_segments(audio, **kwargs):
         calls_made.append(audio.size)
-        return [(0.2, 0.8, f"part {len(calls_made)}")]
+        n = len(calls_made)
+        return [(0.2, 0.8, f"part {n}", ((0.2, 0.4, " part"), (0.5, 0.8, f" {n}")))]
 
     monkeypatch.setattr(tr.cloud, "transcribe_segments", fake_segments)
     t = tr.Transcriber(on_status=lambda s: None)

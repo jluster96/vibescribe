@@ -21,12 +21,20 @@ SPEAKERS = (YOU, OTHERS)
 
 # A pause longer than this inside one side's turn starts a new paragraph.
 PARAGRAPH_PAUSE_SECONDS = 2.0
+# A segment is split where its words stop for longer than this, so the other
+# side's reply in that pause lands between the two halves.
+SPLIT_PAUSE_SECONDS = 1.0
 # A mic segment sharing at least this share of its words with a louder,
 # overlapping system-audio segment is the speakers' sound, not the user.
 BLEED_WORD_OVERLAP = 0.6
 
 _HEADER = re.compile(r"^\[(\d+):(\d\d):(\d\d)\] (.+):$")
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
+
+
+# A word with its times: (start, end, text). The text keeps its leading space,
+# so joining a segment's words gives its text back.
+Word = tuple[float, float, str]
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,7 @@ class Segment:
     end: float
     text: str
     level: float = 0.0  # loudness (RMS) of the track over the segment
+    words: tuple[Word, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,29 @@ def format_timestamp(seconds: float) -> str:
     """00:00:03, 01:02:45."""
     total = max(0, int(seconds))
     return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+
+
+def split_at_pauses(segment: Segment, pause: float = SPLIT_PAUSE_SECONDS) -> list[Segment]:
+    """The segment cut where its words stop for longer than ``pause``.
+
+    Whisper can return speech from both sides of a long silence as one segment
+    (skipping silence joins them), so a reply from the other side in that
+    silence would come after all of it. Without word times it stays whole.
+    """
+    if len(segment.words) < 2:
+        return [segment]
+    groups = [[segment.words[0]]]
+    for word in segment.words[1:]:
+        if word[0] - groups[-1][-1][1] > pause:
+            groups.append([word])
+        else:
+            groups[-1].append(word)
+    if len(groups) == 1:
+        return [segment]
+    return [
+        Segment(g[0][0], g[-1][1], "".join(w[2] for w in g), segment.level, tuple(g))
+        for g in groups
+    ]
 
 
 def merge_turns(

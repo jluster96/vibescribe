@@ -12,7 +12,7 @@ import os
 import queue
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -181,25 +181,35 @@ class Transcriber:
             if audio is None or audio.size == 0:
                 found.append([])
                 continue
-            raw = self._segments(request, audio)
+            # Split at long pauses first, so the other side's replies fall between pieces.
+            pieces = [p for s in self._segments(request, audio) for p in calls.split_at_pauses(s)]
             found.append(
-                [calls.Segment(s, e, t, calls.segment_level(audio, s, e)) for s, e, t in raw]
+                [replace(p, level=calls.segment_level(audio, p.start, p.end)) for p in pieces]
             )
         return calls.transcript(found[0], found[1])
 
-    def _segments(self, request: Request, audio: np.ndarray) -> list[tuple[float, float, str]]:
-        """Timestamped segments ``(start, end, text)`` of one track."""
+    def _segments(self, request: Request, audio: np.ndarray) -> list[calls.Segment]:
+        """Timestamped segments of one track, with word times where available."""
         if request.engine != "cloud":
             if self._model is None:
                 raise RuntimeError(self._load_error or "The Whisper model isn't loaded yet")
-            segments, _ = self._model.transcribe(audio, **self._local_options(request))
-            return [(s.start, s.end, s.text) for s in segments]
+            options = {**self._local_options(request), "word_timestamps": True}
+            segments, _ = self._model.transcribe(audio, **options)
+            return [
+                calls.Segment(
+                    s.start,
+                    s.end,
+                    s.text,
+                    words=tuple((w.start, w.end, w.word) for w in getattr(s, "words", None) or ()),
+                )
+                for s in segments
+            ]
         key = self._api_key(request)
         out = []
         # In pieces small enough to upload, with their times moved back into place.
         for a, b in calls.chunk_bounds(audio):
             offset = a / SAMPLE_RATE
-            for s, e, t in cloud.transcribe_segments(
+            for s, e, t, words in cloud.transcribe_segments(
                 audio[a:b],
                 base_url=request.cloud_base_url,
                 model=request.cloud_model,
@@ -207,7 +217,8 @@ class Transcriber:
                 language=whisper_language(request.language),
                 prompt=request.vocabulary.strip() or None,
             ):
-                out.append((s + offset, e + offset, t))
+                shifted = tuple((ws + offset, we + offset, wt) for ws, we, wt in words)
+                out.append(calls.Segment(s + offset, e + offset, t, words=shifted))
         return out
 
     @staticmethod

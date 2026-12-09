@@ -14,6 +14,7 @@ from vibescribe.calls import (
     merge_turns,
     parse_transcript,
     segment_level,
+    split_at_pauses,
     transcript,
     word_overlap,
 )
@@ -227,3 +228,26 @@ def test_bleed_only_counts_louder_overlapping_segments():
     ]
     you = [seg(0.5, 3, "Let's review the budget.", level=0.1)]
     assert filter_bleed(you, others) == you
+
+
+def test_split_at_pauses_cuts_where_the_words_stop():
+    words = ((0.0, 0.5, " Hi,"), (0.6, 1.0, " there."), (5.0, 5.5, " Bye."))
+    segment = Segment(0.0, 5.5, " Hi, there. Bye.", 0.3, words)
+    assert split_at_pauses(segment) == [
+        Segment(0.0, 1.0, " Hi, there.", 0.3, words[:2]),
+        Segment(5.0, 5.5, " Bye.", 0.3, words[2:]),
+    ]
+
+
+def test_split_at_pauses_keeps_segments_without_long_pauses_or_words():
+    plain = Segment(0.0, 9.0, " No word times.")
+    assert split_at_pauses(plain) == [plain]
+    close = Segment(0.0, 1.0, " Hi there.", words=((0.0, 0.4, " Hi"), (0.5, 1.0, " there.")))
+    assert split_at_pauses(close) == [close]
+
+
+def test_split_pieces_merge_back_when_nobody_else_spoke():
+    words = ((0.0, 0.5, " One."), (1.8, 2.2, " Two."))
+    pieces = split_at_pauses(Segment(0.0, 2.2, " One. Two.", words=words))
+    assert len(pieces) == 2
+    assert transcript(pieces, []) == "[00:00:00] You:\nOne. Two."
