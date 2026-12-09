@@ -93,6 +93,21 @@ class TestWindows:
 class TestMac:
     APP = ["/Applications/VibeScribe.app/Contents/MacOS/VibeScribe"]
 
+    @pytest.fixture(autouse=True)
+    def status(self, monkeypatch):
+        """macOS's own status for the agent, None as before macOS 13."""
+        state = {"status": None}
+        monkeypatch.setattr(startup, "_mac_login_item_status", lambda path: state["status"])
+        return state
+
+    def test_switched_off_in_system_settings_reads_as_off(self, tmp_path, status):
+        startup.set_enabled(True, self.APP, platform="darwin", agents_dir=tmp_path)
+        status["status"] = startup.MAC_REQUIRES_APPROVAL
+        assert not startup.is_enabled("darwin", tmp_path)
+        for other in (0, 1, 3):  # not registered yet (until the next login), on, not found
+            status["status"] = other
+            assert startup.is_enabled("darwin", tmp_path)
+
     def test_on_and_off(self, tmp_path):
         agents = tmp_path / "LaunchAgents"
         assert not startup.is_enabled("darwin", agents)

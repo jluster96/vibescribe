@@ -134,6 +134,46 @@ def _mac_command(agents_dir: Path | None = None) -> list[str] | None:
     return args if isinstance(args, list) else None
 
 
+# What macOS 13+ reports for a LaunchAgent (SMAppService.Status).
+MAC_REQUIRES_APPROVAL = 2  # switched off in System Settings > General > Login Items
+
+
+def _mac_login_item_status(path: Path) -> int | None:
+    """macOS's own status for our LaunchAgent, or None where it can't be read
+    (before macOS 13, or without PyObjC's ServiceManagement)."""
+    try:
+        import objc
+        from Foundation import NSURL
+
+        bundle = {}
+        objc.loadBundle(
+            "ServiceManagement",
+            bundle,
+            bundle_path="/System/Library/Frameworks/ServiceManagement.framework",
+        )
+        service = bundle.get("SMAppService")
+        if service is None:
+            return None
+        return int(service.statusForLegacyURL_(NSURL.fileURLWithPath_(str(path))))
+    except Exception:
+        log.debug("Couldn't read the login item's status", exc_info=True)
+        return None
+
+
+def mac_enabled(has_agent: bool, status: int | None) -> bool:
+    """Whether the LaunchAgent runs at login: it's there and not switched off in
+    System Settings. (A new one may not be registered until the next login, so
+    only "switched off" counts against it.)"""
+    return has_agent and status != MAC_REQUIRES_APPROVAL
+
+
+def open_login_items() -> None:
+    """Open System Settings at Login Items (macOS), where a switched-off item is turned on."""
+    import subprocess
+
+    subprocess.Popen(["open", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"])
+
+
 # --- either -------------------------------------------------------------------
 
 
@@ -143,7 +183,9 @@ def is_enabled(platform: str = sys.platform, agents_dir: Path | None = None) -> 
         if platform == "win32":
             return _windows_enabled()
         if platform == "darwin":
-            return _mac_command(agents_dir) is not None
+            if _mac_command(agents_dir) is None:
+                return False
+            return mac_enabled(True, _mac_login_item_status(plist_path(agents_dir)))
     except Exception:
         log.warning("Couldn't check whether VibeScribe starts at login", exc_info=True)
     return False

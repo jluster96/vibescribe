@@ -788,7 +788,7 @@ class MainWindow:
             Controller().type(text)
         except Exception:
             log.exception("Live typing failed")
-            typer.stop()
+            typer.not_typed(text)  # copied with the rest at the end
             return False
         finally:
             self.hotkeys.ignore_injected(TYPING_IGNORE_SECONDS)

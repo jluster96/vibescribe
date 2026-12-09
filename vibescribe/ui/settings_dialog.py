@@ -762,7 +762,17 @@ class SettingsDialog:
                 "VibeScribe", f"Couldn't change starting at login:\n{exc}", parent=self.win
             )
         # Show what the OS has now, whether that worked or not.
-        self.startup_switch.set_value(startup.is_enabled())
+        enabled = startup.is_enabled()
+        self.startup_switch.set_value(enabled)
+        if value and not enabled and sys.platform == "darwin":
+            # Switched off in System Settings: only the user can turn it back on there.
+            messagebox.showinfo(
+                "VibeScribe",
+                "VibeScribe is switched off in System Settings. Turn it on under "
+                "General > Login Items.",
+                parent=self.win,
+            )
+            startup.open_login_items()
 
     def _on_toggle_mode(self, value: bool) -> None:
         self._update(toggle_mode=value)

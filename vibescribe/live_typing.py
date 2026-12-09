@@ -115,6 +115,13 @@ class LiveTyper:
         self.typed += text
         return text
 
+    def not_typed(self, text: str) -> None:
+        """``text``, from ``take``, couldn't be typed after all: stop, and leave it
+        in what's still to do, so it's copied at the end."""
+        if text and self.typed.endswith(text):
+            self.typed = self.typed[: -len(text)]
+        self.stop()
+
     def stop(self, focus_changed: bool = False) -> None:
         """Type nothing more, such as when the recording is cancelled."""
         self.stopped = True

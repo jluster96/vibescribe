@@ -130,3 +130,14 @@ def test_nothing_is_typed_when_every_chunk_fails():
     t.add(failed_note(8.0, 16.0), failed=True)
     assert t.take(APP, False) == ""
     assert t.typed == ""
+
+
+def test_a_chunk_that_could_not_be_typed_is_copied_at_the_end():
+    t = LiveTyper(APP)
+    t.add("One.")
+    t.take(APP, False)
+    t.add("Two.")
+    text = t.take(APP, False)
+    t.not_typed(text)  # typing it failed
+    end = t.finish("One. Two. Three.", APP, False)
+    assert (end.action, end.text) == ("copy", "Two. Three.")
