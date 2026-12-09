@@ -132,10 +132,10 @@ jobs:
   # One check that sums up the run, for branch protection. Skipped jobs count
   # as passed; a failed or cancelled one fails this.
   #
-  # needs.*.result isn't enough: when one leg of a matrix (or of build.yml) is
-  # cancelled, say a macOS job that never got a runner, while the others pass,
-  # the job's result can still read "success". So each job of this attempt is
-  # checked too, through the API.
+  # When a matrix leg never gets a runner (a busy macOS queue), needs.*.result
+  # reads "abandoned", a value GitHub doesn't document, so it's matched too. In
+  # case of other such values, each job of this attempt is also checked through
+  # the API.
   ci-passed:
     name: CI passed
     needs: [changes, lint, test-uv, test-pip, build]
@@ -149,7 +149,7 @@ jobs:
         run: |
           echo "Job results: $RESULTS"
           case " $RESULTS " in
-            *" failure "*|*" cancelled "*) exit 1 ;;
+            *" failure "*|*" cancelled "*|*" abandoned "*) exit 1 ;;
           esac
       - name: Check every job of this attempt
         env:
