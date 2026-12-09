@@ -157,10 +157,12 @@ class Stream:
         if self.cancelled:
             return
         state = self._tracks[track]
+        # Read once: a chunk from a live recording loads its audio only now.
+        audio = chunk.audio
         # Silence isn't sent: Whisper tends to invent text for it.
-        if not is_silent(chunk.audio, chunk.rate):
+        if not is_silent(audio, chunk.rate):
             try:
-                self._transcribe(state, chunk)
+                self._transcribe(state, chunk, audio)
                 state.transcribed += 1
             except Exception as exc:
                 if not isinstance(exc, cloud.CloudError):
@@ -170,7 +172,7 @@ class Stream:
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
 
-    def _transcribe(self, state: _Track, chunk: Chunk) -> None:
+    def _transcribe(self, state: _Track, chunk: Chunk, audio: np.ndarray) -> None:
         t, request = self._transcriber, self.request
         prompt = context_prompt(request.vocabulary, state.context)
         if request.engine != "cloud" and self.model is None:
@@ -178,9 +180,9 @@ class Stream:
         for delay in (*RETRY_DELAYS, None):
             try:
                 if self.is_call:
-                    found = t._call_segments(request, chunk.audio, prompt, self.model)
+                    found = t._call_segments(request, audio, prompt, self.model)
                 else:
-                    text = t._text(request, chunk.audio, prompt, self.model)
+                    text = t._text(request, audio, prompt, self.model)
                 break
             except cloud.CloudError as exc:
                 if not exc.retryable or delay is None or self.cancelled:

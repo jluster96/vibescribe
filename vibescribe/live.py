@@ -7,11 +7,17 @@ isn't kept at full size: a 16-bit copy is kept for Play and Transcribe again,
 which is half the size of float32 (and a quarter of what a 48 kHz system
 audio device records). A one-hour call keeps about 230 MB.
 
+Chunks waiting for the transcriber hold no audio of their own: they read
+their stretch from that 16-bit copy when their turn comes. So if the model
+is slower than the recording, the backlog costs next to no memory.
+
 No Tk here, so it's tested with stand-ins for the recorders and the stream.
 """
 
 from __future__ import annotations
 
+import bisect
+import threading
 from typing import Protocol
 
 import numpy as np
@@ -30,6 +36,62 @@ class Sink(Protocol):
     def cancel(self) -> None: ...
 
 
+class TrackStore:
+    """One track's audio as 16-bit pieces, readable from any thread.
+
+    The UI thread appends while recording; the transcription worker reads
+    chunks' stretches from it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pieces: list[np.ndarray] = []
+        self._starts: list[int] = []  # sample index each piece starts at
+        self.size = 0
+
+    def append(self, block: np.ndarray) -> None:
+        piece = audio.to_int16(block)
+        with self._lock:
+            self._pieces.append(piece)
+            self._starts.append(self.size)
+            self.size += piece.size
+
+    def read(self, start: int, end: int) -> np.ndarray:
+        """Samples ``start`` to ``end`` as float32, for transcribing."""
+        with self._lock:
+            first = max(0, bisect.bisect_right(self._starts, start) - 1)
+            parts = []
+            for piece, at in zip(self._pieces[first:], self._starts[first:], strict=True):
+                if at >= end:
+                    break
+                parts.append(piece[max(0, start - at) : end - at])
+        if not parts:
+            return np.zeros(0, dtype=np.float32)
+        return audio.to_float32(np.concatenate(parts))
+
+    def whole(self) -> np.ndarray:
+        """The whole track as one 16-bit array, kept as one piece from then on."""
+        with self._lock:
+            whole = np.concatenate(self._pieces) if self._pieces else np.zeros(0, np.int16)
+            self._pieces, self._starts = [whole], [0]  # one copy, not the pieces and the whole
+            return whole
+
+
+class StoredChunk:
+    """A chunk of a live recording that reads its audio from the track when needed."""
+
+    def __init__(self, store: TrackStore, start: int, end: int, rate: int) -> None:
+        self._store = store
+        self._range = (start, end)
+        self.rate = rate
+        self.start = start / rate
+        self.end = end / rate
+
+    @property
+    def audio(self) -> np.ndarray:
+        return self._store.read(*self._range)
+
+
 class LiveRecording:
     """One recording's tracks (one, or two for a call) on their way to a ``Stream``."""
 
@@ -37,7 +99,7 @@ class LiveRecording:
         self.stream = stream
         self._sources = sources
         self._chunkers = [Chunker(sizes) for _ in sources]
-        self._kept: list[list[np.ndarray]] = [[] for _ in sources]
+        self._stores = [TrackStore() for _ in sources]
         self.transcribed = 0.0  # seconds done, from the stream's progress
         self.duration = 0.0  # seconds recorded, once finished
         self.job: int | None = None  # the window's job id, once finished
@@ -57,19 +119,14 @@ class LiveRecording:
             self._feed(track, rest)
             last = self._chunkers[track].flush()
             if last is not None:
-                self.stream.add(track, last)
+                self._send(track, last)
         tracks = self.tracks()
         self.duration = max(t.size for t in tracks) / audio.SAMPLE_RATE if tracks else 0.0
         return tracks
 
     def tracks(self) -> list[np.ndarray]:
         """Each track so far, as 16-bit audio."""
-        out = []
-        for kept in self._kept:
-            whole = np.concatenate(kept) if kept else np.zeros(0, dtype=np.int16)
-            kept[:] = [whole]  # one copy, not the pieces and the whole
-            out.append(whole)
-        return out
+        return [store.whole() for store in self._stores]
 
     def cancel(self) -> None:
         self.stream.cancel()
@@ -77,6 +134,12 @@ class LiveRecording:
     def _feed(self, track: int, block: np.ndarray) -> None:
         if block.size == 0:
             return
-        self._kept[track].append(audio.to_int16(block))
+        self._stores[track].append(block)
         for chunk in self._chunkers[track].feed(block):
-            self.stream.add(track, chunk)
+            self._send(track, chunk)
+
+    def _send(self, track: int, chunk) -> None:  # noqa: ANN001
+        # The chunker's copy is dropped here; the queued chunk reads from the store.
+        start = int(round(chunk.start * chunk.rate))
+        stored = StoredChunk(self._stores[track], start, start + chunk.audio.size, chunk.rate)
+        self.stream.add(track, stored)
