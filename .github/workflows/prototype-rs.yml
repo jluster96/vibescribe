@@ -38,9 +38,10 @@ jobs:
           vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
           args=(-latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64)
           major=$("$vswhere" "${args[@]}" -property installationVersion | cut -d. -f1)
-          year=$("$vswhere" "${args[@]}" -property catalog_productLineVersion)
-          echo "CMAKE_GENERATOR_x86_64_pc_windows_msvc=Visual Studio $major $year" \
-            | tee -a "$GITHUB_ENV"
+          # CMake's name for it, e.g. "Visual Studio 18 2026".
+          generator=$(cmake --help | grep -oE "Visual Studio $major [0-9]{4}" | head -1)
+          [ -n "$generator" ] || { echo "CMake has no generator for Visual Studio $major"; exit 1; }
+          echo "CMAKE_GENERATOR_x86_64_pc_windows_msvc=$generator" | tee -a "$GITHUB_ENV"
       - run: cargo build --release --locked
       - name: Binary size
         run: |
