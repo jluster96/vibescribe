@@ -84,3 +84,16 @@ def test_a_transcript_that_does_not_continue_the_typed_text_is_copied():
     t.add("One.")
     t.take(APP, False)
     assert t.finish("Something else.", APP, False).reason == "mismatch"
+
+
+def test_frontmost_window_on_macos_is_a_window_not_an_app():
+    from vibescribe.live_typing import frontmost_window
+
+    menu_bar = {"kCGWindowLayer": 25, "kCGWindowOwnerPID": 1, "kCGWindowNumber": 9}
+    notes_a = {"kCGWindowLayer": 0, "kCGWindowOwnerPID": 42, "kCGWindowNumber": 100}
+    notes_b = {"kCGWindowLayer": 0, "kCGWindowOwnerPID": 42, "kCGWindowNumber": 101}
+    first = frontmost_window([menu_bar, notes_a, notes_b])
+    assert first == (42, 100)
+    # Another window of the same app in front is a change of focus.
+    assert frontmost_window([menu_bar, notes_b, notes_a]) != first
+    assert frontmost_window([menu_bar]) is None

@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 
 
 def foreground_window() -> object:
-    """Something that tells the focused window apart: its handle on Windows, the app on macOS.
+    """Something that tells the focused window apart: its handle on Windows, and on
+    macOS the frontmost window's app and number, so another window of the same app
+    counts as a change.
 
     None where that can't be found out, which still compares equal to itself.
     """
@@ -30,12 +32,27 @@ def foreground_window() -> object:
 
             return ctypes.windll.user32.GetForegroundWindow()
         if sys.platform == "darwin":
-            from AppKit import NSWorkspace
+            import Quartz
 
-            app = NSWorkspace.sharedWorkspace().frontmostApplication()
-            return app.processIdentifier() if app is not None else None
+            options = (
+                Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+            )
+            windows = Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID)
+            return frontmost_window(windows or [])
     except Exception:
         log.debug("Couldn't find the focused window", exc_info=True)
+    return None
+
+
+def frontmost_window(windows: list[dict]) -> tuple[int, int] | None:
+    """(app's process id, window number) of the frontmost normal window.
+
+    ``windows`` is macOS's on-screen window list, front to back. Menu bar items,
+    the Dock and floating panels are on other layers than 0, so they're skipped.
+    """
+    for window in windows:
+        if window.get("kCGWindowLayer", 0) == 0:
+            return window.get("kCGWindowOwnerPID"), window.get("kCGWindowNumber")
     return None
 
 
