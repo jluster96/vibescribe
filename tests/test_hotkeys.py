@@ -3,6 +3,7 @@ import sys
 import pytest
 
 from vibescribe.hotkeys import (
+    TAP_MAX_SECONDS,
     HotkeyError,
     HotkeyMatcher,
     captured_hotkey,
@@ -164,3 +165,76 @@ class TestComboHotkey:
         self.m.key_down("left ctrl")
         self.m.key_down("left shift")
         assert self.m.key_down("r") is None
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class TestToggleMode:
+    def make(self, hotkey="right ctrl"):
+        clock = FakeClock()
+        return HotkeyMatcher(hotkey, toggle=True, clock=clock), clock
+
+    def test_a_tap_toggles_on_release(self):
+        m, clock = self.make()
+        assert m.key_down("right ctrl") is None
+        clock.now += 0.08  # quicker than the hold delay: still a tap
+        assert m.key_up("right ctrl") == "toggle"
+        # Every tap toggles; the caller decides whether that starts or stops.
+        assert m.key_down("right ctrl") is None
+        assert m.key_up("right ctrl") == "toggle"
+
+    def test_a_shortcut_is_not_a_tap(self):
+        m, _ = self.make()
+        m.key_down("right ctrl")
+        assert m.key_down("c") is None
+        assert m.key_up("c") is None
+        assert m.key_up("right ctrl") is None
+        # Back to idle afterwards.
+        m.key_down("right ctrl")
+        assert m.key_up("right ctrl") == "toggle"
+
+    def test_a_long_press_is_not_a_tap(self):
+        m, clock = self.make()
+        m.key_down("right ctrl")
+        clock.now += TAP_MAX_SECONDS + 0.5  # e.g. Ctrl held for a Ctrl+click
+        assert m.key_up("right ctrl") is None
+
+    def test_the_other_side_does_not_count(self):
+        m, _ = self.make()
+        m.key_down("left ctrl")
+        assert m.key_up("left ctrl") is None
+
+    def test_never_starts_stops_or_cancels(self):
+        m, _ = self.make()
+        actions = [m.key_down("right ctrl"), m.hold_elapsed(), m.key_down("x")]
+        actions += [m.key_up("x"), m.key_up("right ctrl")]
+        assert set(actions) == {None}
+
+    def test_combo_toggles_when_released(self):
+        m, _ = self.make("ctrl+shift+r")
+        m.key_down("left ctrl")
+        m.key_down("left shift")
+        assert m.key_down("r") is None
+        assert m.key_up("r") == "toggle"
+        m.key_up("left shift")
+        m.key_up("left ctrl")
+        # Holding ctrl+shift and tapping R again toggles again.
+        m.key_down("left ctrl")
+        m.key_down("left shift")
+        m.key_down("r")
+        assert m.key_up("r") == "toggle"
+
+    def test_modifiers_held(self):
+        m, _ = self.make()
+        assert not m.modifiers_held()
+        m.key_down("left shift")
+        assert m.modifiers_held()
+        m.key_up("left shift")
+        m.key_down("a")
+        assert not m.modifiers_held()

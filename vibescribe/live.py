@@ -103,6 +103,7 @@ class LiveRecording:
         self.transcribed = 0.0  # seconds done, from the stream's progress
         self.duration = 0.0  # seconds recorded, once finished
         self.job: int | None = None  # the window's job id, once finished
+        self.typer = None  # the window's LiveTyper, if its text is typed as it comes
 
     def pump(self) -> None:
         """Hand on what has been recorded since the last pump."""

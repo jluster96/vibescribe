@@ -2,15 +2,41 @@
 
 from __future__ import annotations
 
-# name -> short description. Names are faster-whisper model identifiers.
-# Sizes are approximate download sizes; models are cached after first use.
-MODELS: dict[str, str] = {
-    "tiny": "~75 MB · fastest, least accurate",
-    "base": "~145 MB · fast, good for short dictation",
-    "small": "~480 MB · balanced",
-    "medium": "~1.5 GB · accurate, slower on CPU",
-    "turbo": "~1.6 GB · near large-v3 accuracy, much faster",
-    "large-v3": "~3 GB · most accurate, slowest",
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Model:
+    """A Whisper model Settings offers."""
+
+    name: str  # the faster-whisper model id, as saved in settings
+    repo: str  # where faster-whisper downloads it from on Hugging Face
+    description: str
+    download_mb: int  # about how big the download is
+    # About how much graphics memory it needs on the GPU, in GB as cards are sold
+    # (1 GB = 1024 MiB): the peak with VibeScribe's settings (float16, beam size 5)
+    # on an RTX 3050 laptop GPU, CUDA context included, for a 10-second dictation
+    # and a 90-second recording with word timestamps.
+    gpu_gb: float
+
+
+# In the order Settings lists them, smallest first.
+MODELS: dict[str, Model] = {
+    m.name: m
+    for m in (
+        Model("tiny", "Systran/faster-whisper-tiny", "Fastest, least accurate", 75, 0.3),
+        Model("base", "Systran/faster-whisper-base", "Fast, good for short dictation", 145, 0.4),
+        Model("small", "Systran/faster-whisper-small", "Balanced", 480, 0.8),
+        Model("medium", "Systran/faster-whisper-medium", "Accurate, slower on the CPU", 1500, 1.9),
+        Model(
+            "turbo",
+            "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+            "Near large-v3 accuracy, much faster",
+            1600,
+            1.9,
+        ),
+        Model("large-v3", "Systran/faster-whisper-large-v3", "Most accurate, slowest", 3000, 3.6),
+    )
 }
 
 DEFAULT_MODEL = "base"

@@ -24,6 +24,7 @@ class Track:
 
 class Live:
     cancelled = False
+    typer = None
 
     def cancel(self):
         self.cancelled = True
@@ -48,3 +49,26 @@ def test_a_failing_mic_still_stops_the_speakers(method):
     # The chunks already queued for transcription are dropped too.
     assert live.cancelled
     assert win._live is None
+
+
+@pytest.mark.parametrize(
+    ("source", "kind", "changes", "typed"),
+    [
+        ("hotkey", "mic", {}, True),
+        ("hotkey", "speaker", {}, True),
+        ("hotkey", "call", {}, False),  # calls are never typed
+        ("button", "mic", {}, False),  # this window has focus
+        ("hotkey", "mic", {"toggle_mode": False}, False),  # the hotkey is held down
+        ("hotkey", "mic", {"live_typing": False}, False),
+        ("hotkey", "mic", {"auto_paste": False}, False),
+    ],
+)
+def test_when_text_is_typed_while_recording(source, kind, changes, typed):
+    from dataclasses import replace
+
+    from vibescribe.settings import Settings
+    from vibescribe.ui.main_window import MainWindow
+
+    win = MainWindow.__new__(MainWindow)
+    win.settings = replace(Settings(toggle_mode=True, live_typing=True), **changes)
+    assert (MainWindow._new_typer(win, source, kind) is not None) is typed

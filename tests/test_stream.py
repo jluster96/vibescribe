@@ -318,3 +318,33 @@ def test_transcribe_again_labels_the_others_too(t):
     t.transcribe(request, lambda text, err: (result.update(text=text, err=err), done.set()))
     assert done.wait(5)
     assert result["text"] == "[00:00:00] Speaker 1:\nFirst\n\n[00:00:05] Speaker 2:\nsecond."
+
+
+def test_chunk_texts_join_into_the_transcript(t, monkeypatch):
+    # Live typing types these as they come; together they must be the transcript.
+    monkeypatch.setattr(tr, "RETRY_DELAYS", ())
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
+    answers = iter(["One.", cloud.CloudError("API error 500: boom"), "  ", "Three."])
+
+    def answer(audio, **kwargs):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(cloud, "transcribe", answer)
+    texts = []
+    stream = t.stream(cloud_request(), on_chunk_text=texts.append)
+    for start in (0.0, 8.0, 16.0, 24.0):
+        stream.add(0, Chunk(start, loud(8)))
+    text = finish(stream)["text"]
+    assert texts == ["One.", "[transcription failed 00:00:08–00:00:16]", "  ", "Three."]
+    assert " ".join(p.strip() for p in texts if p.strip()) == text
+
+
+def test_calls_report_no_chunk_text(t):
+    texts = []
+    stream = t.stream(tr.Request(engine=local(ChunkModel())), tracks=2, on_chunk_text=texts.append)
+    stream.add(0, Chunk(0.0, loud(5)))
+    finish(stream)
+    assert texts == []

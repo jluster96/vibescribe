@@ -36,6 +36,7 @@ from vibescribe.hotkeys import (
     display_hotkey,
 )
 from vibescribe.live import LiveRecording
+from vibescribe.live_typing import LiveTyper, foreground_window
 from vibescribe.paths import asset
 from vibescribe.settings import Settings
 from vibescribe.transcriber import Request, Stream, Transcriber
@@ -68,6 +69,13 @@ INSERTED_SECONDS = 1.0
 PUMP_SECONDS = 0.5
 # Progress is shown in the status row for recordings at least this long.
 PROGRESS_MIN_SECONDS = 30.0
+# A dictation started with a tap (toggle mode) stops by itself after this, in
+# case the second tap is forgotten. Speaker recordings and calls can run longer.
+MAX_TAP_SECONDS = 10 * 60
+# Live typing: how often to try again while a modifier key is held down, and
+# for how long at the end before copying the text instead.
+TYPING_RETRY_MS = 100
+TYPING_WAIT_TRIES = 50
 SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker", "call": "Call"}
 SOURCE_ORDER = ("mic", "speaker", "call")
 HINTS = {"mic": "to dictate", "speaker": "to transcribe what plays", "call": "to record a call"}
@@ -95,6 +103,9 @@ class MainWindow:
         self._last_pump = 0.0
         self._streams: dict[int, Stream] = {}  # job id -> its stream, to cancel it
         self._recording_source: str | None = None  # "button" or "hotkey"
+        self._typer: LiveTyper | None = None  # typing the recording in progress as it goes
+        self._typers: dict[int, LiveTyper] = {}  # job id -> its typer, for the end
+        self.settings_section = "general"  # where Settings opens, this session
         self._capture: HotkeyCapture | None = None
         self._settings_dialog = None
         self._tray = None
@@ -158,6 +169,8 @@ class MainWindow:
             on_start=lambda: self.post(lambda: self.start_recording("hotkey")),
             on_stop=lambda: self.post(self._on_hotkey_released),
             on_cancel=lambda: self.post(self._on_hotkey_cancelled),
+            on_toggle=lambda: self.post(self._on_hotkey_toggled),
+            toggle=settings.toggle_mode,
         )
         try:
             self.hotkeys.start()
@@ -376,7 +389,8 @@ class MainWindow:
         px, fonts = self._px, self.fonts
         hint = tk.Frame(parent, bg=theme.PANEL)
         label = {"font": fonts.small, "bg": theme.PANEL, "fg": theme.TEXT_MUTED}
-        tk.Label(hint, text="Hold", **label).pack(side="left")
+        self._hint_verb = tk.Label(hint, text=self._hint_verb_text(), **label)
+        self._hint_verb.pack(side="left")
         self._keycap = Pill(
             hint,
             display_hotkey(self.settings.hotkey),
@@ -395,8 +409,12 @@ class MainWindow:
         self._hint_action.pack(side="left")
         return hint
 
+    def _hint_verb_text(self) -> str:
+        return "Tap" if self.settings.toggle_mode else "Hold"
+
     def _update_hint(self) -> None:
         self._keycap.set_text(display_hotkey(self.settings.hotkey))
+        self._hint_verb.configure(text=self._hint_verb_text())
 
     def _wrap_status(self, _event: tk.Event | None = None) -> None:
         """Long messages wrap instead of running under the hint."""
@@ -524,6 +542,8 @@ class MainWindow:
                 self._pump_live()
             level = self._recorder.take_level()
             elapsed = self._recorder.elapsed
+            if self._tap_limit_reached(elapsed):
+                self.root.after(0, self._stop_at_tap_limit)
             if self._recording_call:
                 others = self._others.take_level()
                 self.wave.show_call(level, others, elapsed)
@@ -544,6 +564,20 @@ class MainWindow:
             self.overlay.show_idle()
             return
         self._frame_job = self.root.after(FRAME_MS, self._animate)
+
+    def _tap_limit_reached(self, elapsed: float) -> bool:
+        return (
+            elapsed >= MAX_TAP_SECONDS
+            and self._recording_source == "hotkey"
+            and self.settings.toggle_mode
+            and not self._recording_call
+            and not self._recorder.is_loopback
+        )
+
+    def _stop_at_tap_limit(self) -> None:
+        if self._recorder.is_recording and self._tap_limit_reached(self._recorder.elapsed):
+            self.stop_recording(transcribe=True)
+            self.toast.show(f"Stopped after {MAX_TAP_SECONDS // 60} minutes")
 
     def _check_silent_mic(self, level: float, elapsed: float) -> None:
         """Point at the mic setting when nothing is coming through."""
@@ -677,6 +711,7 @@ class MainWindow:
             )
             return
         self._recording_source = source
+        self._typer = self._new_typer(source, source_kind)
         self._heard_sound = False
         self._warned_silent = False
         self._inserted_until = 0.0
@@ -692,11 +727,83 @@ class MainWindow:
         def progress(seconds: float) -> None:
             self.post(lambda: self._on_live_progress(live, seconds))
 
-        stream = self.transcriber.stream(self._request(), len(sources), progress)
+        typer = self._typer
+        on_text = None
+        if typer is not None:
+
+            def on_text(text: str) -> None:
+                self.post(lambda: self._on_chunk_text(typer, text))
+
+        stream = self.transcriber.stream(self._request(), len(sources), progress, on_text)
         sizes = chunker.CALL if self._recording_call else chunker.DICTATION
         live = LiveRecording(sources, stream, sizes)
+        live.typer = typer
         self._last_pump = time.monotonic()
         return live
+
+    # --- live typing -----------------------------------------------------
+
+    def _new_typer(self, source: str, kind: str) -> LiveTyper | None:
+        """A typer for a recording, if its text is to be typed while it's recorded.
+
+        Only for a dictation started by tapping the hotkey: when it's held, typing
+        would combine with it, and the Record button leaves this window focused.
+        """
+        s = self.settings
+        if source != "hotkey" or kind == "call":
+            return None
+        if not (s.toggle_mode and s.live_typing and s.auto_paste):
+            return None
+        return LiveTyper(foreground_window())
+
+    def _on_chunk_text(self, typer: LiveTyper, text: str) -> None:
+        typer.add(text)
+        self._type_pending(typer)
+
+    def _type_pending(self, typer: LiveTyper) -> None:
+        text = typer.take(foreground_window(), self.hotkeys.modifiers_held())
+        if text:
+            self._type(text, typer)
+        if typer.has_pending and not self._closing:
+            # A modifier is held down: try again in a moment.
+            self.root.after(TYPING_RETRY_MS, lambda: self._type_pending(typer))
+
+    def _type(self, text: str, typer: LiveTyper) -> bool:
+        """Type ``text`` into the focused app, without the clipboard."""
+        try:
+            from pynput.keyboard import Controller
+
+            Controller().type(text)
+        except Exception:
+            log.exception("Live typing failed")
+            typer.stop()
+            return False
+        return True
+
+    def _finish_typing(self, typer: LiveTyper, text: str, tries: int = 0) -> None:
+        """Type the rest of a transcript typed live, or copy it if that can't be done."""
+        end = typer.finish(text, foreground_window(), self.hotkeys.modifiers_held())
+        if end.action == "wait" and tries < TYPING_WAIT_TRIES and not self._closing:
+            self.root.after(TYPING_RETRY_MS, lambda: self._finish_typing(typer, text, tries + 1))
+            return
+        if end.action == "type" and self._type(end.text, typer):
+            if not self.settings.restore_clipboard:
+                # Where a paste would have left it.
+                self._cancel_clipboard_restore()
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+            self.toast.show("Inserted at cursor")
+            self._inserted_until = time.monotonic() + INSERTED_SECONDS
+            self._start_animation()
+            return
+        typer.stop()
+        self._cancel_clipboard_restore()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        if end.reason == "focus":
+            self.toast.show("You switched windows, so the rest was copied, not typed")
+        else:
+            self.toast.show("Copied to clipboard")
 
     def _pump_live(self) -> None:
         try:
@@ -786,6 +893,8 @@ class MainWindow:
     def _drop_live(self, live: LiveRecording | None, message: str) -> None:
         if live is not None:
             live.cancel()
+            if live.typer is not None:
+                live.typer.stop()
         self._set_status("Ready")
         self._refresh_state()
         self.toast.show(message)
@@ -794,6 +903,8 @@ class MainWindow:
         if not transcribe:
             if live is not None:
                 live.cancel()
+                if live.typer is not None:
+                    live.typer.stop()
             self._set_status("Ready")
             self._refresh_state()
         elif live is None:
@@ -808,6 +919,10 @@ class MainWindow:
         job = self._start_job()
         live.job = job
         self._streams[job] = live.stream
+        if live.typer is not None and paste:
+            self._typers[job] = live.typer
+        elif live.typer is not None:
+            live.typer.stop()
         self._set_status(self._transcribing_status(live))
         self._refresh_state()
         live.stream.finish(
@@ -820,6 +935,8 @@ class MainWindow:
             live, self._live = self._live, None
             if live is not None:
                 live.cancel()
+                if live.typer is not None:
+                    live.typer.stop()
             try:
                 self._recorder.stop()
             finally:
@@ -833,6 +950,14 @@ class MainWindow:
     def _on_hotkey_cancelled(self) -> None:
         if self._recording_source == "hotkey":
             self.cancel_recording()
+
+    def _on_hotkey_toggled(self) -> None:
+        """Toggle mode: a tap starts a recording, and the next tap stops it."""
+        if not self._recorder.is_recording:
+            self.start_recording("hotkey")
+        elif self._recording_source == "hotkey":
+            # As for holding: only the hotkey stops a hotkey recording.
+            self.stop_recording(transcribe=True)
 
     def _on_hotkey_released(self) -> None:
         # Only the hotkey may stop a hotkey recording, and vice versa.
@@ -927,6 +1052,9 @@ class MainWindow:
             stream = self._streams.pop(job, None)
             if stream is not None:
                 stream.cancel()  # its chunks still waiting are skipped
+            typer = self._typers.pop(job, None)
+            if typer is not None:
+                typer.stop()  # what's typed stays; nothing more is
         self._jobs.clear()
         self._set_status("Ready")
         self._refresh_state()
@@ -936,6 +1064,7 @@ class MainWindow:
         self, job: int, text: str | None, error: str | None, meta: dict, paste: bool
     ) -> None:
         self._streams.pop(job, None)
+        typer = self._typers.pop(job, None)
         if job in self._cancelled:
             self._cancelled.discard(job)
             return
@@ -963,6 +1092,9 @@ class MainWindow:
             self.toast.show("Call transcript copied to clipboard")
             return
         paste = paste and s.auto_paste
+        if typer is not None and paste:
+            self._finish_typing(typer, text)
+            return
         previous = self._clipboard_before_paste() if paste and s.restore_clipboard else None
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
@@ -1068,8 +1200,8 @@ class MainWindow:
             return
         self.settings = new
         settings_store.save(new)
-        if new.hotkey != old.hotkey:
-            self.hotkeys.set_hotkey(new.hotkey)
+        if new.hotkey != old.hotkey or new.toggle_mode != old.toggle_mode:
+            self.hotkeys.set_hotkey(new.hotkey, new.toggle_mode)
             self._update_hint()
         engine = self._engines.get(new)
         if engine is not self.engine:

@@ -61,6 +61,7 @@ class Request:
 StatusCallback = Callable[[str], None]
 ResultCallback = Callable[[str | None, str | None], None]  # (text, error)
 ProgressCallback = Callable[[float], None]  # seconds of the recording transcribed
+ChunkTextCallback = Callable[[str], None]  # a dictation chunk's text, as it's transcribed
 
 
 def context_prompt(vocabulary: str, previous: str, limit: int = CONTEXT_CHARS) -> str | None:
@@ -120,12 +121,16 @@ class Stream:
         request: Request,
         tracks: int,
         on_progress: ProgressCallback | None = None,
+        on_chunk_text: ChunkTextCallback | None = None,
     ) -> None:
         self._transcriber = transcriber
         self.request = request
         self.is_call = tracks == 2
         self._tracks = [_Track() for _ in range(tracks)]
         self._on_progress = on_progress or (lambda _seconds: None)
+        # Dictation only: each chunk's text in order, failures as their note,
+        # so joining them gives the start of the transcript (for live typing).
+        self._on_chunk_text = on_chunk_text if not self.is_call else None
         self.cancelled = False
         # Telling the others apart; turned off for the stream if the speaker model fails.
         self._speakers = self.is_call and request.speakers
@@ -159,6 +164,7 @@ class Stream:
                     log.exception("Chunk at %.1f s failed", chunk.start)
                     exc = f"Transcription failed: {exc}"
                 state.failed.append((chunk.start, chunk.end, str(exc)))
+                self._chunk_text(calls.failed_note(chunk.start, chunk.end))
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
 
@@ -184,7 +190,15 @@ class Stream:
                 self._voice_prints(state, found, audio, chunk.start)
         else:
             state.texts.append((chunk.start, text))
+            self._chunk_text(text)
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
+
+    def _chunk_text(self, text: str) -> None:
+        if self._on_chunk_text is not None and not self.cancelled:
+            try:
+                self._on_chunk_text(text)
+            except Exception:
+                log.exception("Chunk text callback failed")
 
     def _voice_prints(
         self, state: _Track, found: list[calls.Segment], audio: np.ndarray, offset: float
@@ -245,10 +259,14 @@ class Transcriber:
         self._jobs.put(("transcribe", request, on_done))
 
     def stream(
-        self, request: Request, tracks: int = 1, on_progress: ProgressCallback | None = None
+        self,
+        request: Request,
+        tracks: int = 1,
+        on_progress: ProgressCallback | None = None,
+        on_chunk_text: ChunkTextCallback | None = None,
     ) -> Stream:
         """Start transcribing a recording in chunks while it's made (see ``Stream``)."""
-        return Stream(self, request, tracks, on_progress)
+        return Stream(self, request, tracks, on_progress, on_chunk_text)
 
     def _put(self, job: tuple) -> None:
         self._jobs.put(job)

@@ -1,0 +1,110 @@
+"""Typing a dictation into the focused app chunk by chunk, while it's recorded.
+
+``LiveTyper`` decides what to type and when; the window does the typing. It
+holds text back while a modifier key is down (typing "hello" with Ctrl held
+would send Ctrl+H, Ctrl+E...), and stops for good if the focused window
+changes, so later chunks don't land somewhere else. What it types is always
+the start of the transcript as the stream joins it, so at the end only the
+rest is left to type, and the result matches the history entry.
+
+No Tk or pynput here, so it's tested without a display.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
+
+
+def foreground_window() -> object:
+    """Something that tells the focused window apart: its handle on Windows, the app on macOS.
+
+    None where that can't be found out, which still compares equal to itself.
+    """
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            return ctypes.windll.user32.GetForegroundWindow()
+        if sys.platform == "darwin":
+            from AppKit import NSWorkspace
+
+            app = NSWorkspace.sharedWorkspace().frontmostApplication()
+            return app.processIdentifier() if app is not None else None
+    except Exception:
+        log.debug("Couldn't find the focused window", exc_info=True)
+    return None
+
+
+@dataclass(frozen=True)
+class Finish:
+    """What to do with the whole transcript once it's ready.
+
+    ``action`` is ``"type"`` (type ``text``, the part not typed yet),
+    ``"wait"`` (a modifier is down: ask again in a moment) or ``"copy"``
+    (typing can't finish it: copy the whole text instead, ``reason`` says why).
+    """
+
+    action: str
+    text: str = ""
+    reason: str = ""
+
+
+class LiveTyper:
+    def __init__(self, window: object) -> None:
+        self.window = window  # the focused window when the recording started
+        self.typed = ""  # what has been typed so far
+        self._pending = ""  # transcribed, waiting for the modifiers to be released
+        self.stopped = False
+        self.focus_changed = False
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self._pending) and not self.stopped
+
+    def add(self, text: str) -> None:
+        """A chunk's text, in order. Joined like the stream joins them: one space between."""
+        piece = text.strip()
+        if piece and not self.stopped:
+            sep = " " if self.typed or self._pending else ""
+            self._pending += sep + piece
+
+    def take(self, window: object, modifiers_held: bool) -> str:
+        """The text to type now, if any. Call with the focused window and the keyboard state."""
+        if self.stopped or not self._pending:
+            return ""
+        if window != self.window:
+            self.stop(focus_changed=True)
+            return ""
+        if modifiers_held:
+            return ""
+        text, self._pending = self._pending, ""
+        self.typed += text
+        return text
+
+    def stop(self, focus_changed: bool = False) -> None:
+        """Type nothing more, such as when the recording is cancelled."""
+        self.stopped = True
+        self._pending = ""
+        self.focus_changed = self.focus_changed or focus_changed
+
+    def finish(self, transcript: str, window: object, modifiers_held: bool) -> Finish:
+        """What to do with the whole transcript once it's ready."""
+        if self.focus_changed or (window != self.window and not self.stopped):
+            self.stop(focus_changed=True)
+            return Finish("copy", reason="focus")
+        if self.stopped:
+            return Finish("copy", reason="stopped")
+        if not transcript.startswith(self.typed):
+            # Can't happen if the chunks came in order, but never type a mismatch.
+            return Finish("copy", reason="mismatch")
+        if modifiers_held:
+            return Finish("wait")
+        rest = transcript[len(self.typed) :]
+        self.typed = transcript
+        self._pending = ""
+        self.stopped = True
+        return Finish("type", rest)
