@@ -1,0 +1,48 @@
+name: Re-run jobs that got no runner
+
+# macOS runners are sometimes all busy: a job waits, then is cancelled with no
+# steps run. That isn't a failure of the code, so when a CI run ends with only
+# such jobs failed, re-run them (which re-runs "CI passed" too), up to 3
+# attempts in all. Anything else, including a job that failed or timed out
+# while running, is left for a person to look at.
+#
+# A run can't re-run itself while it's in progress, so this runs once CI has
+# finished. workflow_run uses this file as it is on main.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+jobs:
+  rerun:
+    # "cancelled" means the whole run was cancelled, by a newer push to the PR:
+    # nothing to re-run then.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          bad=$(gh api --paginate \
+            "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]
+              | select(.name != "CI passed")
+              | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+              | "\(.conclusion) \(.steps | length) \(.name)"')
+          echo "Jobs that didn't pass (conclusion, steps run, name):"
+          echo "${bad:-none}"
+          if [ -z "$bad" ]; then
+            echo "Nothing to re-run."
+          elif echo "$bad" | grep -qv '^cancelled 0 '; then
+            echo "Not only jobs that got no runner: leaving it for a person to look at."
+          else
+            echo "Only jobs that got no runner: re-running them (attempt $((ATTEMPT + 1)))."
+            gh run rerun "$RUN" --failed --repo "$REPO"
+          fi
