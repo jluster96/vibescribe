@@ -20,8 +20,9 @@ from vibescribe import levels
 WINDOW_SECONDS = 0.03
 # A pause must last at least this long to cut in.
 PAUSE_SECONDS = 0.35
-# Without a pause, the cut goes at the quietest window in this stretch before
-# the longest allowed chunk.
+# Without a pause, the cut goes at the quietest moment, this long, in this
+# stretch before the longest allowed chunk.
+GAP_SECONDS = 0.09
 FALLBACK_SEARCH_SECONDS = 5.0
 # Quiet means under the noise floor plus this share of the way to speech level.
 QUIET_SHARE = 0.15
@@ -63,7 +64,7 @@ DICTATION = ChunkSizes(target=8.0, longest=30.0)
 # Typed live as it's spoken: shorter still, and cut at every pause of a
 # moment, so text appears soon after each phrase. Whisper has a little less
 # to go on per chunk; the text before is passed as context.
-LIVE_TYPING = ChunkSizes(target=4.0, longest=15.0, pause_cut=0.6)
+LIVE_TYPING = ChunkSizes(target=3.0, longest=5.0, pause_cut=0.6)
 # Speech before a pause, for ``pause_cut``: at least this much of it.
 PAUSE_CUT_MIN_SPEECH = 0.3
 # Calls: longer chunks give Whisper more context and mean fewer requests.
@@ -147,7 +148,13 @@ def find_cut(
         return None
     limit = int(sizes.longest * rate) // window
     lo = max(first, limit - int(FALLBACK_SEARCH_SECONDS * rate) // window)
-    quietest = lo + int(np.argmin(rms[lo:limit])) if limit > lo else limit
+    if limit <= lo:
+        return limit * window + window // 2
+    # The quietest stretch of a few windows, not one: a gap between words, not
+    # the moment of silence inside a "t" or a "k".
+    span = max(1, int(round(GAP_SECONDS / WINDOW_SECONDS)))
+    smooth = np.convolve(rms[lo:limit], np.ones(span) / span, mode="same")
+    quietest = lo + int(np.argmin(smooth))
     return quietest * window + window // 2
 
 

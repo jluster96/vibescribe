@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -63,6 +64,12 @@ ResultCallback = Callable[[str | None, str | None], None]  # (text, error)
 ProgressCallback = Callable[[float], None]  # seconds of the recording transcribed
 # A dictation chunk's text as it's transcribed, and whether it's a failed chunk's note.
 ChunkTextCallback = Callable[[str, bool], None]
+
+
+def trim_cutoff(text: str) -> str:
+    """A chunk's text without the dash Whisper ends it with when the chunk was cut
+    mid-sentence ("knows which-"): the next chunk carries on the sentence."""
+    return re.sub(r"\s*[-–—]+$", "", text)
 
 
 def context_prompt(vocabulary: str, previous: str, limit: int = CONTEXT_CHARS) -> str | None:
@@ -190,6 +197,7 @@ class Stream:
             if state is self._tracks[1]:
                 self._voice_prints(state, found, audio, chunk.start)
         else:
+            text = trim_cutoff(text)
             state.texts.append((chunk.start, text))
             self._chunk_text(text)
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]

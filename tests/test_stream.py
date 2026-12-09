@@ -356,3 +356,12 @@ def test_calls_report_no_chunk_text(t):
     stream.add(0, Chunk(0.0, loud(5)))
     finish(stream)
     assert texts == []
+
+
+def test_a_chunk_cut_mid_sentence_loses_whispers_trailing_dash():
+    from vibescribe.transcriber import trim_cutoff
+
+    assert trim_cutoff("everybody knows which-") == "everybody knows which"
+    assert trim_cutoff("because last —") == "because last"
+    assert trim_cutoff("a well-known name") == "a well-known name"
+    assert trim_cutoff("Done.") == "Done."
