@@ -44,8 +44,12 @@ def trim_cutoff(text: str) -> str:
 
 def _always_capital(text: str) -> bool:
     """Whether the first word keeps its capital mid-sentence: "I", "API", "OpenAI"."""
-    word = text.split(" ", 1)[0]
-    return bool(_ALWAYS_CAPITAL.match(text)) or not word[1:].islower()
+    if _ALWAYS_CAPITAL.match(text):
+        return True
+    word = text.split(" ", 1)[0].rstrip(".,;:!?\"')")
+    if len(word) == 1 and word.isalpha():
+        return False  # "A": an article starting a sentence, not an acronym
+    return not word[1:].islower()
 
 
 def _lower_first_word(text: str) -> str:

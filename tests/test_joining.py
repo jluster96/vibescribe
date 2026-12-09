@@ -102,3 +102,10 @@ def test_a_lowercase_i_is_fixed_in_english_only():
     j = Joiner()
     j.add("i ragazzi")
     assert j.text == "i ragazzi"
+
+
+def test_a_one_letter_article_starts_a_sentence():
+    _, text = join(("We stopped", False), ("A new sentence.", False))
+    assert text == "We stopped. A new sentence."
+    _, text = join(("Then", True), ("A cat sat.", False))
+    assert text == "Then a cat sat."
