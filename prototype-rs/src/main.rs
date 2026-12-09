@@ -195,7 +195,8 @@ impl Engine {
 
     /// Like the Python app's warm-up, so the first dictation isn't slower.
     fn warm_up(&mut self) -> Result<()> {
-        self.transcribe(&vec![0.0; SAMPLE_RATE as usize], false)?;
+        // 0.5 s of silence, as in FasterWhisperEngine._open and bench/compare.py.
+        self.transcribe(&vec![0.0; SAMPLE_RATE as usize / 2], false)?;
         Ok(())
     }
 }
