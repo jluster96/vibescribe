@@ -359,7 +359,7 @@ class SettingsDialog:
         )
         self.live_switch = self._switch(
             f,
-            "Type the text while I speak",
+            "Type the text while I speak (experimental)",
             s.live_typing,
             lambda value: self._update(live_typing=value),
             row + 2,
@@ -369,7 +369,7 @@ class SettingsDialog:
             f,
             "With tapping on, each part is typed into the app as soon as it's transcribed, "
             "without using the clipboard. Cancelling can't take back what's already typed. "
-            "Calls are never typed.",
+            "Calls are never typed. Still being tuned: punctuation between parts may be off.",
             row + 3,
         )
         row += 4

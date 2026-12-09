@@ -137,7 +137,7 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 
 For long dictation, turn on **Settings → Recording → Tap the key to start and stop**. Then tap Right Ctrl once to start recording, and tap it again to stop and transcribe. A tap is a press of the key alone shorter than half a second; Right Ctrl+C doesn't count. Holding the key still works as before: it records until you let go. A dictation started with a tap stops by itself after 30 seconds without speech, in case you forget the second tap; speaker recordings and calls don't.
 
-With tapping on, **Type the text while I speak** types each part of a long dictation into the app as soon as it's transcribed: after each pause of a moment, or every few seconds if you talk without one, instead of all at once at the end. It types the text rather than pasting it, so your clipboard isn't touched. If you switch to another window while it's typing, it stops, and the rest is copied to the clipboard when you finish. Cancelling stops the typing but can't take back what's already typed. Calls are never typed. This needs tapping because while a key is held down, typed letters would turn into shortcuts (Ctrl+H, Ctrl+E…): if you hold the key instead, the text is typed when you let go. It works whether auto-paste is on or off.
+With tapping on, **Type the text while I speak** (experimental) types each part of a long dictation into the app as soon as it's transcribed: after each pause of a moment, or every few seconds if you talk without one, instead of all at once at the end. It types the text rather than pasting it, so your clipboard isn't touched. If you switch to another window while it's typing, it stops, and the rest is copied to the clipboard when you finish. Cancelling stops the typing but can't take back what's already typed. Calls are never typed. This needs tapping because while a key is held down, typed letters would turn into shortcuts (Ctrl+H, Ctrl+E…): if you hold the key instead, the text is typed when you let go. It works whether auto-paste is on or off. It's experimental: punctuation where one part meets the next may be off.
 
 ## Settings
 
@@ -152,7 +152,7 @@ Settings (⚙) has a section for each group of settings, listed on the left. Eve
 | | Data folder | **Open** shows where settings, history, logs and models are kept |
 | Recording | Push-to-talk key | Click **Change** and press the key or combination you want (Esc cancels) |
 | | Tap the key to start and stop | Tap to start and tap again to stop; holding the key still works. See [Tap instead of hold](#tap-instead-of-hold) |
-| | Type the text while I speak | With tapping on: types each part of a long dictation as it's transcribed |
+| | Type the text while I speak (experimental) | With tapping on: types each part of a long dictation as it's transcribed |
 | | Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
 | | Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
 | Calls (Windows) | Tell apart the people on the other side of a call | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
