@@ -13,7 +13,8 @@ the chunk was cut in the middle of a sentence. ``Joiner`` decides instead:
   it's a new sentence. A capital keeps the stop (or adds one, if Whisper ended
   the chunk with no punctuation at all); a small letter drops it. "I" and
   acronyms are capitalized mid-sentence too, so they only keep a stop that
-  Whisper wrote.
+  Whisper wrote. An ellipsis there is Whisper hearing the speech trail off
+  into the pause: it's dropped, and the next chunk decides the same way.
 
 Each ``add`` returns the piece to append (with its leading space or held
 stop), so text typed piece by piece is always the start of ``text``, and
@@ -30,6 +31,8 @@ _CUT_OFF = re.compile(r"\s*(?:\.{1,3}|…|[-–—])$")
 _ALWAYS_CAPITAL = re.compile(r"^I(?:['’][a-z]+)?\b")
 # English "i" on its own, which Whisper sometimes writes in lowercase.
 _LOWER_I = re.compile(r"\bi(?=$|[\s,?!;:'’]|\.(?!\w))")  # not "i.e."
+# What Whisper ends a chunk with when the speech trails off into the pause.
+_ELLIPSIS = re.compile(r"\s*(?:\.{3}|…)$")
 # Endings that already say how the sentence goes on.
 _PUNCTUATED = (".", "?", "!", ",", ";", ":", "…", "-", "–", "—", '"', ")")
 
@@ -95,6 +98,10 @@ class Joiner:
             lead = " "
         self._held = ""
         self._continues = cut_mid_speech
+        if not cut_mid_speech and _ELLIPSIS.search(piece):
+            # Speech trailing off into the pause, as Whisper hears it: not part
+            # of what was said. The next chunk decides, as with no punctuation.
+            piece = _ELLIPSIS.sub("", piece)
         self._open = not cut_mid_speech and not piece.endswith(_PUNCTUATED)
         if not cut_mid_speech and piece.endswith(".") and not piece.endswith(".."):
             piece, self._held = piece[:-1], "."

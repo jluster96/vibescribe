@@ -34,9 +34,21 @@ def test_after_a_pause_the_next_chunk_decides():
     assert text == "I paused here and then went on."
 
 
-def test_questions_and_ellipses_are_left_alone():
-    _, text = join(("Is it on?", False), ("Yes...", False), ("Good.", False))
-    assert text == "Is it on? Yes... Good."
+def test_questions_are_left_alone():
+    _, text = join(("Is it on?", False), ("Yes!", False), ("Good.", False))
+    assert text == "Is it on? Yes! Good."
+
+
+def test_an_ellipsis_at_a_pause_is_whisper_hearing_the_pause():
+    _, text = join(("1, 2, 3, 4, 5, 6...", False), ("7, 8, 9...", False), ("i.e. the end.", False))
+    assert text == "1, 2, 3, 4, 5, 6 7, 8, 9 i.e. the end."
+    _, text = join(("We waited…", False), ("Then it came.", False))
+    assert text == "We waited. Then it came."
+    # Inside a chunk it's what was said.
+    _, text = join(
+        ("Well... maybe.", False),
+    )
+    assert text == "Well... maybe."
 
 
 def test_words_that_keep_their_capital_after_a_cut():
