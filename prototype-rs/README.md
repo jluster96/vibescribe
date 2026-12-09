@@ -1,0 +1,121 @@
+# VibeScribe Rust prototype
+
+A throwaway prototype for [#19](https://github.com/jluster96/VibeScribe/issues/19): would a
+rewrite in Rust (whisper.cpp through [`whisper-rs`](https://crates.io/crates/whisper-rs)) make
+VibeScribe smaller and faster enough to be worth it?
+
+It covers the core loop only. Hold a hotkey, speak, release, and the text is pasted where the
+cursor is, and the clipboard is put back afterwards. It runs in a terminal, with no window, tray,
+overlay, settings or history. It uses the same transcription settings as the Python app (beam 5,
+VAD, English, no conditioning on previous text, 4 CPU threads) and the same 0.15 s hold delay,
+so the numbers are comparable.
+
+| Piece | Crate |
+|---|---|
+| Transcription | `whisper-rs` 0.16 (whisper.cpp), Metal on macOS |
+| Microphone | `cpal` |
+| Global hotkey | `rdev` |
+| Paste | `arboard` (clipboard) + `enigo` (Ctrl+V / Cmd+V) |
+
+## Set up (Windows)
+
+whisper.cpp is C++, so the build needs a C++ compiler, CMake, and libclang (to generate the Rust
+bindings), as well as Rust 1.88 or newer with the MSVC toolchain.
+
+1. **Rust through rustup.** The Chocolatey `rust` package targets GNU and is too old (1.85).
+   Remove it, so its `cargo` doesn't shadow rustup's:
+
+   ```powershell
+   choco uninstall rust
+   winget install Rustlang.Rustup
+   rustup default stable-x86_64-pc-windows-msvc
+   ```
+
+2. **CMake and LLVM:**
+
+   ```powershell
+   winget install Kitware.CMake LLVM.LLVM
+   ```
+
+3. **C++ compiler.** The MSVC compiler from Visual Studio 2019 Build Tools (already on this PC)
+   should work. If the build fails in CMake, add the **Desktop development with C++** workload
+   to Visual Studio 2022 in the Visual Studio Installer.
+
+Open a new terminal so the `PATH` changes apply, then check `cargo --version` (1.88 or newer)
+and `cmake --version`.
+
+On macOS: `xcode-select --install`, `brew install cmake`, and rustup from
+[rustup.rs](https://rustup.rs). Metal is on by default.
+
+## Build
+
+```powershell
+cd prototype-rs
+cargo build --release
+```
+
+The binary is `target\release\vibescribe-rs.exe`. The first build compiles whisper.cpp and takes
+a few minutes.
+
+## Try it
+
+Download a model and the VAD model into `prototype-rs\models\` (ignored by git):
+
+```powershell
+mkdir models
+curl.exe -L -o models\ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+curl.exe -L -o models\ggml-silero-v5.1.2.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+```
+
+Then hold **Right Ctrl** (**Right Option** on macOS), speak, and release:
+
+```powershell
+target\release\vibescribe-rs.exe run --model models\ggml-base.bin --vad models\ggml-silero-v5.1.2.bin --save-wav models\last.wav
+```
+
+`--save-wav` keeps the last recording to use for the benchmark. Run with no arguments to see all
+the options (`--prompt`, `--language`, `--hotkey`, `--threads`, `--cpu`). On macOS the terminal
+needs Accessibility, Input Monitoring and Microphone permission.
+
+## Compare with the Python app
+
+From the repo root (downloads the models the first time):
+
+```powershell
+uv run python prototype-rs/bench/compare.py prototype-rs/models/last.wav --model base
+```
+
+It runs each engine in its own process and prints a table: time from launch until ready, time
+to transcribe the WAV, and app size. For the Python app's size, build it first with
+`uv run pyinstaller --noconfirm VibeScribe.spec`. Try `--model turbo` too, and
+`--ggml ggml-base-q8_0.bin`: faster-whisper runs int8 models, while the default whisper.cpp
+files are f16. A quantized file is the closer match.
+
+The **Rust prototype** workflow builds the binary on Windows and macOS for every PR that changes
+this folder, and reports its size in the run summary.
+
+## What #19 asked
+
+- [x] **`initial_prompt`** (vocabulary): `FullParams::set_initial_prompt`. With
+      `no_context` on (the app's `condition_on_previous_text=False`), whisper.cpp still applies
+      the prompt to the first window, like faster-whisper.
+- [x] **Language selection**: `set_language`, including `"auto"`.
+- [x] **VAD**: built into whisper.cpp (Silero, `enable_vad` + `set_vad_model_path`). It needs a
+      separate small model file, about 1 MB.
+- [ ] **Binary size**: _fill in_
+- [ ] **Startup time**: _fill in_
+- [ ] **Transcription speed** (CPU, and Metal on a Mac): _fill in_
+- [ ] **Effort to reach feature parity**: _estimate once the numbers are in_
+
+## Notes from building it
+
+- **macOS:** `rdev::listen` has to run on the main thread, or it crashes on recent macOS. The
+  prototype listens on the main thread and hands work to other threads. A real app would need a
+  UI toolkit (Tauri) that's also happy sharing the main thread, the same problem the Python app
+  has with Tk and AppKit.
+- **Windows:** a low-level keyboard hook that's slow to return gets removed silently, so the
+  listener only forwards events to a recorder thread.
+- **Models:** whisper.cpp uses GGML files, not faster-whisper's CTranslate2 ones, so a rewrite
+  means existing users download their models again.
+- **Not covered:** system audio (Speaker/Call), live transcription while recording, the cloud
+  engine, the UI. These are where most of the porting effort would go.

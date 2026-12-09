@@ -23,3 +23,7 @@ CLAUDE.md
 
 # Executables
 *.exe
+
+# Rust prototype (prototype-rs/)
+prototype-rs/target/
+prototype-rs/models/

@@ -1,0 +1,46 @@
+name: Rust prototype
+
+# Builds the Rust prototype (prototype-rs/, issue #19) on Windows and macOS,
+# reports the binary size, and uploads each binary. Not part of "CI passed":
+# the prototype is an experiment, and the app doesn't depend on it.
+on:
+  pull_request:
+    paths:
+      - "prototype-rs/**"
+      - ".github/workflows/prototype-rs.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: prototype-rs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototype-rs
+    steps:
+      - uses: actions/checkout@v7
+      # The runners' Rust is kept current; whisper-rs needs 1.88 or newer.
+      - run: rustup update stable && rustup default stable && rustc --version
+      - run: cargo build --release --locked
+      - name: Binary size
+        run: |
+          exe=target/release/vibescribe-rs; [ -f "$exe.exe" ] && exe="$exe.exe"
+          size=$(wc -c < "$exe")
+          echo "${{ matrix.os }}: $(basename "$exe") is $((size / 1000000)) MB ($size bytes)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          ./"$exe" | head -3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vibescribe-rs-${{ runner.os }}
+          path: |
+            prototype-rs/target/release/vibescribe-rs
+            prototype-rs/target/release/vibescribe-rs.exe
+          if-no-files-found: error

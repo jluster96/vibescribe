@@ -1,0 +1,31 @@
+[package]
+name = "vibescribe-rs"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+description = "Rust prototype of VibeScribe, to decide on a rewrite (issue #19)"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3", default-features = false }
+cpal = "0.15"
+enigo = "0.6"
+hound = "3"
+rdev = "0.5"
+whisper-rs = "0.16"
+
+# Apple Silicon: whisper.cpp runs on the GPU through Metal, with nothing extra
+# to install.
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+[features]
+# GPU on Windows/Linux. Each needs its SDK at build time (Vulkan SDK, CUDA Toolkit).
+vulkan = ["whisper-rs/vulkan"]
+cuda = ["whisper-rs/cuda"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
