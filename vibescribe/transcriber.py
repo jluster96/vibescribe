@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import queue
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -25,6 +24,7 @@ from vibescribe import calls, cloud, speakers
 from vibescribe.audio import SAMPLE_RATE
 from vibescribe.chunker import Chunk, is_silent
 from vibescribe.engines import Engine, EngineError
+from vibescribe.joining import Joiner
 from vibescribe.model_files import model_roots, models_dir
 from vibescribe.models import whisper_language
 
@@ -66,12 +66,6 @@ ProgressCallback = Callable[[float], None]  # seconds of the recording transcrib
 ChunkTextCallback = Callable[[str, bool], None]
 
 
-def trim_cutoff(text: str) -> str:
-    """A chunk's text without the dash Whisper ends it with when the chunk was cut
-    mid-sentence ("knows which-"): the next chunk carries on the sentence."""
-    return re.sub(r"\s*[-–—]+$", "", text)
-
-
 def context_prompt(vocabulary: str, previous: str, limit: int = CONTEXT_CHARS) -> str | None:
     """The prompt for the next chunk: the vocabulary, then the end of the text so far."""
     tail = previous.strip()
@@ -103,7 +97,7 @@ def _shift(segment: calls.Segment, offset: float) -> calls.Segment:
 class _Track:
     """What a stream has transcribed of one track so far."""
 
-    texts: list[tuple[float, str]] = field(default_factory=list)  # dictation: (start, text)
+    joiner: Joiner = field(default_factory=Joiner)  # dictation: the text so far
     segments: list[calls.Segment] = field(default_factory=list)  # calls
     failed: list[tuple[float, float, str]] = field(default_factory=list)  # (start, end, error)
     transcribed: int = 0  # chunks with speech that were transcribed
@@ -135,6 +129,8 @@ class Stream:
         self.request = request
         self.is_call = tracks == 2
         self._tracks = [_Track() for _ in range(tracks)]
+        for track in self._tracks:
+            track.joiner.english = request.language == "en"
         self._on_progress = on_progress or (lambda _seconds: None)
         # Dictation only: each chunk's text in order, failures as their note,
         # so joining them gives the start of the transcript (for live typing).
@@ -172,7 +168,10 @@ class Stream:
                     log.exception("Chunk at %.1f s failed", chunk.start)
                     exc = f"Transcription failed: {exc}"
                 state.failed.append((chunk.start, chunk.end, str(exc)))
-                self._chunk_text(calls.failed_note(chunk.start, chunk.end), failed=True)
+                note = calls.failed_note(chunk.start, chunk.end)
+                if not self.is_call:
+                    note = state.joiner.note(note)
+                self._chunk_text(note, failed=True)
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
 
@@ -197,9 +196,12 @@ class Stream:
             if state is self._tracks[1]:
                 self._voice_prints(state, found, audio, chunk.start)
         else:
-            text = trim_cutoff(text)
-            state.texts.append((chunk.start, text))
-            self._chunk_text(text)
+            # Whisper's full stops and capitals at the cut are decided here instead.
+            piece = state.joiner.add(text, cut_mid_speech=not getattr(chunk, "pause_after", True))
+            self._chunk_text(piece)
+            # Without a held full stop, so the next chunk is free to carry on the sentence.
+            state.context = state.joiner.text[-4 * CONTEXT_CHARS :]
+            return
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
 
     def _chunk_text(self, text: str, failed: bool = False) -> None:
@@ -247,9 +249,9 @@ class Stream:
             )
             on_done(calls.transcript(you, others), None)
             return
-        track = self._tracks[0]
-        pieces = track.texts + [(s, calls.failed_note(s, e)) for s, e, _ in track.failed]
-        on_done(" ".join(text.strip() for _, text in sorted(pieces) if text.strip()), None)
+        joiner = self._tracks[0].joiner
+        joiner.finish()
+        on_done(joiner.text, None)
 
 
 class Transcriber:

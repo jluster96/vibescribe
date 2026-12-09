@@ -35,6 +35,9 @@ class Chunk:
     start: float  # seconds from the start of the recording
     audio: np.ndarray
     rate: int = 16_000
+    # False if it was cut mid-speech, with no pause to cut in: its last
+    # sentence carries on in the next chunk.
+    pause_after: bool = True
 
     @property
     def end(self) -> float:
@@ -92,12 +95,19 @@ def quiet_threshold(rms: np.ndarray) -> float:
     return max(QUIET_FLOOR, float(noise + QUIET_SHARE * (speech - noise)))
 
 
-def find_cut(
+def find_cut(audio: np.ndarray, rate: int, sizes: ChunkSizes) -> int | None:
+    """Where to end the next chunk of ``audio`` (a sample index), or None to wait."""
+    found = _find_cut(audio, rate, sizes)
+    return None if found is None else found[0]
+
+
+def _find_cut(
     audio: np.ndarray,
     rate: int,
     sizes: ChunkSizes,
-) -> int | None:
-    """Where to end the next chunk of ``audio`` (a sample index), or None to wait.
+) -> tuple[int, bool] | None:
+    """Where to end the next chunk of ``audio`` (a sample index) and whether
+    that's in a pause, or None to wait.
 
     Cuts in the middle of a pause: the last one between ``sizes.shortest``
     and ``sizes.target`` seconds, or else the first one after. With no pause
@@ -111,7 +121,7 @@ def find_cut(
     if sizes.pause_cut is not None:
         cut = _cut_at_pause_so_far(audio, rate, sizes.pause_cut)
         if cut is not None:
-            return cut
+            return cut, True
     if audio.size < sizes.target * rate:
         return None
     window = max(1, int(WINDOW_SECONDS * rate))
@@ -143,19 +153,19 @@ def find_cut(
     before = [m for m in pauses if m <= target]
     best = before[-1] if before else (pauses[0] if pauses else None)
     if best is not None:
-        return best * window + window // 2
+        return best * window + window // 2, True
     if audio.size < sizes.longest * rate:
         return None
     limit = int(sizes.longest * rate) // window
     lo = max(first, limit - int(FALLBACK_SEARCH_SECONDS * rate) // window)
     if limit <= lo:
-        return limit * window + window // 2
+        return limit * window + window // 2, False
     # The quietest stretch of a few windows, not one: a gap between words, not
     # the moment of silence inside a "t" or a "k".
     span = max(1, int(round(GAP_SECONDS / WINDOW_SECONDS)))
     smooth = np.convolve(rms[lo:limit], np.ones(span) / span, mode="same")
     quietest = lo + int(np.argmin(smooth))
-    return quietest * window + window // 2
+    return quietest * window + window // 2, False
 
 
 def _cut_at_pause_so_far(audio: np.ndarray, rate: int, pause: float) -> int | None:
@@ -199,8 +209,8 @@ class Chunker:
         if block.size:
             self._buffer = np.concatenate([self._buffer, block.astype(np.float32, copy=False)])
         chunks = []
-        while (cut := find_cut(self._buffer, self.rate, self.sizes)) is not None:
-            chunks.append(self._take(cut))
+        while (found := _find_cut(self._buffer, self.rate, self.sizes)) is not None:
+            chunks.append(self._take(*found))
         return chunks
 
     def flush(self) -> Chunk | None:
@@ -209,9 +219,9 @@ class Chunker:
             return None
         return self._take(self._buffer.size)
 
-    def _take(self, cut: int) -> Chunk:
+    def _take(self, cut: int, pause_after: bool = True) -> Chunk:
         cut = max(1, min(cut, self._buffer.size))
-        chunk = Chunk(self._start / self.rate, self._buffer[:cut].copy(), self.rate)
+        chunk = Chunk(self._start / self.rate, self._buffer[:cut].copy(), self.rate, pause_after)
         self._buffer = self._buffer[cut:].copy()
         self._start += cut
         return chunk

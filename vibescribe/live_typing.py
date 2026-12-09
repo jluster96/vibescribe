@@ -4,8 +4,9 @@
 holds text back while a modifier key is down (typing "hello" with Ctrl held
 would send Ctrl+H, Ctrl+E...), and stops for good if the focused window
 changes, so later chunks don't land somewhere else. What it types is always
-the start of the transcript as the stream joins it, so at the end only the
-rest is left to type, and the result matches the history entry.
+the start of the transcript as the stream joins it (``joining.Joiner``), so at
+the end only the rest is left to type, and the result matches the history
+entry.
 
 No Tk or pynput here, so it's tested without a display.
 """
@@ -89,17 +90,16 @@ class LiveTyper:
     def has_pending(self) -> bool:
         return bool(self._pending) and not self.stopped and self._any_worked
 
-    def add(self, text: str, failed: bool = False) -> None:
-        """A chunk's text, in order. Joined like the stream joins them: one space between.
+    def add(self, piece: str, failed: bool = False) -> None:
+        """The next piece of the transcript, in order, as the stream joins it
+        (with its leading space or a held full stop).
 
-        ``failed``: the text is a failed chunk's note, held back until a chunk works.
+        ``failed``: the piece is a failed chunk's note, held back until a chunk works.
         """
-        piece = text.strip()
-        if not failed:
+        if not failed and piece.strip():
             self._any_worked = True
         if piece and not self.stopped:
-            sep = " " if self.typed or self._pending else ""
-            self._pending += sep + piece
+            self._pending += piece
 
     def take(self, window: object, modifiers_held: bool) -> str:
         """The text to type now, if any. Call with the focused window and the keyboard state."""

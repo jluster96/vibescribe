@@ -23,7 +23,7 @@ class Seg:
 
 
 class ChunkModel:
-    """Says "part N" for the Nth chunk, and remembers each prompt."""
+    """Says "Part N." for the Nth chunk, and remembers each prompt."""
 
     def __init__(self):
         self.prompts = []
@@ -31,7 +31,7 @@ class ChunkModel:
     def transcribe(self, audio, **kwargs):
         self.prompts.append(kwargs.get("initial_prompt"))
         n = len(self.prompts)
-        return iter([Seg(0.5, 1.5, f" part {n}.")]), None
+        return iter([Seg(0.5, 1.5, f" Part {n}.")]), None
 
 
 @pytest.fixture
@@ -69,9 +69,10 @@ def test_dictation_chunks_join_in_order_with_context(t):
     )
     stream.add(0, Chunk(0.0, loud(8)))
     stream.add(0, Chunk(8.0, loud(6)))
-    assert finish(stream) == {"text": "part 1. part 2.", "err": None}
+    assert finish(stream) == {"text": "Part 1. Part 2.", "err": None}
     # The second chunk is told how the first one ended, after the vocabulary.
-    assert model.prompts == ["Kubernetes", "Kubernetes part 1."]
+    # (Its full stop is left out: it may not have ended the sentence.)
+    assert model.prompts == ["Kubernetes", "Kubernetes Part 1"]
     assert progress == [8.0, 14.0]
 
 
@@ -81,7 +82,7 @@ def test_a_stream_keeps_the_engine_it_started_with(t):
     stream.add(0, Chunk(0.0, loud(8)))
     t.use(local(second, "small"))  # another model picked in Settings mid-recording
     stream.add(0, Chunk(8.0, loud(8)))
-    assert finish(stream)["text"] == "part 1. part 2."
+    assert finish(stream)["text"] == "Part 1. Part 2."
     assert len(first.prompts) == 2 and second.prompts == []
     assert stream.request.engine.model_name == "base"
 
@@ -91,7 +92,7 @@ def test_silent_chunks_are_not_sent(t):
     stream = t.stream(tr.Request(engine=local(model)))
     stream.add(0, Chunk(0.0, np.zeros(8 * RATE, np.float32)))
     stream.add(0, Chunk(8.0, loud(3)))
-    assert finish(stream)["text"] == "part 1."
+    assert finish(stream)["text"] == "Part 1."
     assert len(model.prompts) == 1
 
 
@@ -102,7 +103,7 @@ def test_call_chunks_land_on_the_call_timeline(t):
     stream.add(1, Chunk(0.0, loud(25)))  # part 2 at 0:00
     stream.add(0, Chunk(25.0, loud(20)))  # part 3 at 0:25
     assert finish(stream)["text"] == (
-        "[00:00:00] You:\npart 1.\n\n[00:00:00] Others:\npart 2.\n\n[00:00:25] You:\npart 3."
+        "[00:00:00] You:\nPart 1.\n\n[00:00:00] Others:\nPart 2.\n\n[00:00:25] You:\nPart 3."
     )
 
 
@@ -192,7 +193,7 @@ def test_a_failed_call_chunk_is_marked_in_that_sides_turn(t, monkeypatch):
     stream.add(1, Chunk(0.0, others))
     assert finish(stream)["text"] == (
         # The gap covers the whole chunk, so it starts before your first words.
-        "[00:00:00] Others:\n[transcription failed 00:00:00–00:00:25]\n\n[00:00:00] You:\npart 1."
+        "[00:00:00] Others:\n[transcription failed 00:00:00–00:00:25]\n\n[00:00:00] You:\nPart 1."
     )
 
 
@@ -343,9 +344,10 @@ def test_chunk_texts_join_into_the_transcript(t, monkeypatch):
     for start in (0.0, 8.0, 16.0, 24.0):
         stream.add(0, Chunk(start, loud(8)))
     text = finish(stream)["text"]
-    assert texts == ["One.", "[transcription failed 00:00:08–00:00:16]", "  ", "Three."]
+    # Pieces to append as they are: a held full stop goes before the next one.
+    assert texts == ["One", ". [transcription failed 00:00:08–00:00:16]", "", " Three"]
     assert failed == [False, True, False, False]
-    assert " ".join(p.strip() for p in texts if p.strip()) == text
+    assert "".join(texts) + "." == text == "One. [transcription failed 00:00:08–00:00:16] Three."
 
 
 def test_calls_report_no_chunk_text(t):
@@ -356,12 +358,3 @@ def test_calls_report_no_chunk_text(t):
     stream.add(0, Chunk(0.0, loud(5)))
     finish(stream)
     assert texts == []
-
-
-def test_a_chunk_cut_mid_sentence_loses_whispers_trailing_dash():
-    from vibescribe.transcriber import trim_cutoff
-
-    assert trim_cutoff("everybody knows which-") == "everybody knows which"
-    assert trim_cutoff("because last —") == "because last"
-    assert trim_cutoff("a well-known name") == "a well-known name"
-    assert trim_cutoff("Done.") == "Done."

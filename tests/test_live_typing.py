@@ -1,35 +1,39 @@
 from vibescribe.calls import failed_note
+from vibescribe.joining import Joiner
 from vibescribe.live_typing import LiveTyper, words
 
 APP, OTHER = "editor", "browser"
 
 
-def joined(pieces):
-    """How Stream._run_finish joins a dictation's chunks."""
-    return " ".join(p.strip() for p in pieces if p.strip())
-
-
-def test_chunks_are_typed_in_order_with_one_space_between():
+def test_pieces_are_typed_in_order_as_given():
+    # The stream joins the chunks (spaces, full stops); the typer adds nothing.
     t = LiveTyper(APP)
-    t.add(" Hello there.")
-    assert t.take(APP, False) == "Hello there."
-    t.add("How are you? ")
-    t.add("Fine.")
-    assert t.take(APP, False) == " How are you? Fine."
+    t.add("Hello there")
+    assert t.take(APP, False) == "Hello there"
+    t.add(". How are you?")
+    t.add(" Fine")
+    assert t.take(APP, False) == ". How are you? Fine"
     assert t.take(APP, False) == ""
 
 
 def test_the_rest_is_typed_at_the_end_and_matches_the_history_text():
-    pieces = ["First chunk.", "  ", "Second chunk.", failed_note(16.0, 24.0), "Last one."]
+    j = Joiner()
     t = LiveTyper(APP)
     typed = ""
-    for piece in pieces[:-1]:
-        t.add(piece)
+    for text, failed in [
+        ("First chunk.", False),
+        ("  ", False),
+        ("Second chunk.", False),
+        (failed_note(16.0, 24.0), True),
+    ]:
+        t.add(j.note(text) if failed else j.add(text), failed)
         typed += t.take(APP, False)
-    end = t.finish(joined(pieces), APP, False)
+    t.add(j.add("Last one."))
+    j.finish()
+    end = t.finish(j.text, APP, False)
     assert end.action == "type"
     assert end.text == " Last one."
-    assert typed + end.text == joined(pieces)
+    assert typed + end.text == j.text
 
 
 def test_nothing_typed_live_types_it_all_at_the_end():
@@ -42,7 +46,7 @@ def test_held_modifier_holds_text_back():
     t = LiveTyper(APP)
     t.add("One.")
     assert t.take(APP, modifiers_held=True) == ""
-    t.add("Two.")
+    t.add(" Two.")
     assert t.take(APP, modifiers_held=True) == ""
     assert t.take(APP, modifiers_held=False) == "One. Two."
     wait = t.finish("One. Two. Three.", APP, modifiers_held=True)
@@ -55,9 +59,9 @@ def test_focus_change_stops_typing_and_copies_at_the_end():
     t = LiveTyper(APP)
     t.add("One.")
     assert t.take(APP, False) == "One."
-    t.add("Two.")
+    t.add(" Two.")
     assert t.take(OTHER, False) == ""  # not typed into the other window
-    t.add("Three.")
+    t.add(" Three.")
     assert t.take(APP, False) == ""  # stays stopped, even back in the first window
     end = t.finish("One. Two. Three.", APP, False)
     # Only what wasn't typed is copied, with its joining space, to paste after it.
@@ -75,7 +79,7 @@ def test_focus_change_at_the_end():
 def test_focus_change_after_everything_was_typed_needs_no_copy():
     t = LiveTyper(APP)
     t.add("One.")
-    t.add("Two.")
+    t.add(" Two.")
     t.take(APP, False)
     end = t.finish("One. Two.", OTHER, False)
     assert (end.action, end.text) == ("type", "")
@@ -86,7 +90,7 @@ def test_cancel_types_nothing_more():
     t.add("One.")
     t.take(APP, False)
     t.stop()
-    t.add("Two.")
+    t.add(" Two.")
     assert t.take(APP, False) == ""
     end = t.finish("One. Two.", APP, False)
     assert (end.reason, end.text) == ("stopped", " Two.")
@@ -119,7 +123,7 @@ def test_failure_notes_wait_for_a_chunk_that_worked():
     t.add(note, failed=True)
     assert t.take(APP, False) == ""  # if every chunk fails, nothing is typed
     assert not t.has_pending
-    t.add("Then it worked.")
+    t.add(" Then it worked.")
     # In order, so the typed text still matches the history entry.
     assert t.take(APP, False) == f"{note} Then it worked."
 
@@ -136,7 +140,7 @@ def test_a_chunk_that_could_not_be_typed_is_copied_at_the_end():
     t = LiveTyper(APP)
     t.add("One.")
     t.take(APP, False)
-    t.add("Two.")
+    t.add(" Two.")
     text = t.take(APP, False)
     t.not_typed(text)  # typing it failed
     end = t.finish("One. Two. Three.", APP, False)
