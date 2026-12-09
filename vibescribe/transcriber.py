@@ -100,7 +100,7 @@ class _Track:
     joiner: Joiner = field(default_factory=Joiner)  # dictation: the text so far
     segments: list[calls.Segment] = field(default_factory=list)  # calls
     failed: list[tuple[float, float, str]] = field(default_factory=list)  # (start, end, error)
-    transcribed: int = 0  # chunks with speech that were transcribed
+    transcribed: int = 0  # chunks that were transcribed to some text
     done: float = 0.0  # seconds of the track dealt with
     context: str = ""
     # The others' track of a call: windows of speech and their voice fingerprints.
@@ -161,8 +161,8 @@ class Stream:
         # Silence isn't sent: Whisper tends to invent text for it.
         if not is_silent(audio, chunk.rate):
             try:
-                self._transcribe(state, chunk, audio)
-                state.transcribed += 1
+                if self._transcribe(state, chunk, audio):
+                    state.transcribed += 1
             except Exception as exc:
                 if not isinstance(exc, cloud.CloudError):
                     log.exception("Chunk at %.1f s failed", chunk.start)
@@ -178,7 +178,8 @@ class Stream:
         state.done = chunk.end
         self._on_progress(min(t.done for t in self._tracks))
 
-    def _transcribe(self, state: _Track, chunk: Chunk, audio: np.ndarray) -> None:
+    def _transcribe(self, state: _Track, chunk: Chunk, audio: np.ndarray) -> bool:
+        """Transcribe a chunk into ``state``; whether it gave any text."""
         t, request = self._transcriber, self.request
         prompt = context_prompt(request.vocabulary, state.context)
         for delay in (*RETRY_DELAYS, None):
@@ -205,8 +206,9 @@ class Stream:
             # The pieces as joined, so without a held full stop (the next chunk is free
             # to carry on the sentence), and without failure notes, which would bias Whisper.
             state.context = f"{state.context}{piece}"[-4 * CONTEXT_CHARS :]
-            return
+            return bool(piece)
         state.context = f"{state.context} {text}"[-4 * CONTEXT_CHARS :]
+        return bool(text.strip())
 
     def _chunk_text(self, text: str, failed: bool = False) -> None:
         if self._on_chunk_text is not None and not self.cancelled:

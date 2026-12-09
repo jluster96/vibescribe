@@ -159,6 +159,26 @@ def test_a_chunk_that_keeps_failing_is_marked_and_the_rest_kept(t, monkeypatch):
     assert finish(stream)["text"] == ("Chunk 1. [transcription failed 00:00:08–00:00:16] Chunk 4.")
 
 
+def test_empty_text_and_a_failure_is_an_error_not_a_transcript_of_notes(t, monkeypatch):
+    # Whisper heard nothing in a chunk with sound: that's not text that worked,
+    # so the failure is reported, and no note is typed or pasted.
+    monkeypatch.setattr(tr, "RETRY_DELAYS", ())
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
+    answers = iter(["", cloud.CloudError("API error 500: boom")])
+
+    def answer(audio, **kwargs):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(cloud, "transcribe", answer)
+    stream = t.stream(cloud_request())
+    for start in (0.0, 8.0):
+        stream.add(0, Chunk(start, loud(8)))
+    assert finish(stream) == {"text": None, "err": "API error 500: boom"}
+
+
 def test_failure_notes_stay_out_of_the_context(t, monkeypatch):
     monkeypatch.setattr(tr, "RETRY_DELAYS", ())
     monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
