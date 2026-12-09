@@ -163,8 +163,13 @@ def _find_cut(
     # The quietest stretch of a few windows, not one: a gap between words, not
     # the moment of silence inside a "t" or a "k".
     span = max(1, int(round(GAP_SECONDS / WINDOW_SECONDS)))
-    smooth = np.convolve(rms[lo:limit], np.ones(span) / span, mode="same")
-    quietest = lo + int(np.argmin(smooth))
+    stretch = rms[lo:limit]
+    if stretch.size >= span:
+        # Only whole spans ("valid"): padding past the ends would look like quiet.
+        smooth = np.convolve(stretch, np.ones(span) / span, mode="valid")
+        quietest = lo + int(np.argmin(smooth)) + span // 2
+    else:
+        quietest = lo + int(np.argmin(stretch))
     return quietest * window + window // 2, False
 
 

@@ -3,9 +3,9 @@
 from vibescribe.joining import Joiner, trim_cutoff
 
 
-def join(*chunks):
+def join(*chunks, english=True):
     """(text, cut_mid_speech) pairs -> (pieces given out, final transcript)."""
-    j = Joiner()
+    j = Joiner(english=english)
     pieces = [j.add(text, mid) for text, mid in chunks]
     pieces.append(j.finish())
     assert "".join(pieces) == j.text  # typed piece by piece, it's the transcript
@@ -66,7 +66,7 @@ def test_empty_chunks_change_nothing():
 
 
 def test_a_note_is_its_own_sentence():
-    j = Joiner()
+    j = Joiner(english=True)
     j.add("Before the gap.")
     j.note("[transcription failed 00:00:08–00:00:16]")
     j.add("after it.")
@@ -109,3 +109,14 @@ def test_a_one_letter_article_starts_a_sentence():
     assert text == "We stopped. A new sentence."
     _, text = join(("Then", True), ("A cat sat.", False))
     assert text == "Then a cat sat."
+
+
+def test_other_languages_keep_whispers_capitals_and_stops():
+    # German nouns are capitalized: no lowercasing after a cut, and a capital
+    # after a pause doesn't mean a new sentence.
+    _, text = join(("Wir testen die", True), ("Methode heute.", False), english=False)
+    assert text == "Wir testen die Methode heute."
+    _, text = join(("Das ist gut", False), ("Methode zwei.", False), english=False)
+    assert text == "Das ist gut Methode zwei."
+    _, text = join(("Das ist gut.", False), ("und weiter.", False), english=False)
+    assert text == "Das ist gut. und weiter."  # Whisper's stop stays

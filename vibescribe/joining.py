@@ -16,6 +16,10 @@ the chunk was cut in the middle of a sentence. ``Joiner`` decides instead:
   Whisper wrote. An ellipsis there is Whisper hearing the speech trail off
   into the pause: it's dropped, and the next chunk decides the same way.
 
+The capital-letter rules are for English: other languages capitalize other
+words (German nouns), so there a stop Whisper wrote at a pause is kept, one
+is never added, and no capitals change. Dropping a cut-off mark still holds.
+
 Each ``add`` returns the piece to append (with its leading space or held
 stop), so text typed piece by piece is always the start of ``text``, and
 ``finish`` gives the last held stop. No Tk or Whisper here.
@@ -92,10 +96,12 @@ class Joiner:
             return ""
         if self.english:
             piece = _LOWER_I.sub("I", piece)
-        if self._continues:
+        if self._continues and self.english:
             piece = _lower_first_word(piece)
         if not self.text:
             lead = ""
+        elif not self.english:
+            lead = (self._held + " ") if self._held else " "  # Whisper's stop, as it was
         elif (self._held or self._open) and _starts_sentence(piece, bool(self._held)):
             lead = ". "  # a new sentence: the stop stays, or goes in
         else:

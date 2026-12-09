@@ -228,3 +228,13 @@ def test_live_typing_waits_through_short_pauses_between_words():
 def test_without_pause_cut_a_short_sentence_waits():
     audio, _ = talk([("s", 1.5), ("p", 2.0)])
     assert Chunker(DICTATION).feed(audio) == []
+
+
+def test_with_no_pause_the_cut_is_a_gap_not_the_edge_of_the_search():
+    # Steady speech with one short dip (a gap between words) at 4.2 s: the cut
+    # goes there, not at the start of the search where padding looked quiet.
+    audio = speech(5.5)
+    dip = int(4.2 * RATE)
+    audio[dip : dip + int(0.1 * RATE)] *= 0.75  # only a little quieter than speech
+    cut = find_cut(audio, RATE, LIVE_TYPING)
+    assert cut is not None and 4.15 <= cut / RATE <= 4.35
