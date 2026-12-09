@@ -9,7 +9,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 ## Features
 
 - **Push-to-talk anywhere.** Hold **Right Ctrl** (**Right Option** on a Mac) in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
-- **Private and offline.** Transcription runs on your CPU. After a model's one-time download, no internet connection is needed.
+- **Private and offline.** Transcription runs on your computer: on the CPU, or on an NVIDIA GPU if you turn that on. After a model's one-time download, no internet connection is needed.
 - **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
 - **Accurate with your vocabulary.** Add names and jargon ("PostgreSQL, Kubernetes") so Whisper spells them right.
 - **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager or the macOS Keychain, never in a file.
@@ -56,6 +56,15 @@ python -m vibescribe
 On a Mac, use `source .venv/bin/activate` instead of `.venv\Scripts\activate`. If you use Homebrew's Python, install Tk support first with `brew install python-tk`.
 
 You can also `pip install .` to get a `vibescribe` command.
+
+### GPU acceleration (NVIDIA)
+
+On Windows, turn on **Settings → Use NVIDIA GPU** to run the local model on an NVIDIA graphics card. Larger models like `large-v3` and `turbo` get much faster. It needs a recent NVIDIA driver and NVIDIA's CUDA 12 libraries (cuBLAS and cuDNN 9), which aren't included with VibeScribe:
+
+- **From source:** install them with the `cuda` extra: `uv sync --extra cuda`, then `uv run --extra cuda vibescribe`. With pip: `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`.
+- **Downloaded app:** install the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads) and [cuDNN 9 for CUDA 12](https://developer.nvidia.com/cudnn-downloads), and make sure their `bin` folders are on `PATH`.
+
+If the GPU can't be used, VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Macs don't have this setting: the speech library has no GPU support on macOS.
 
 ### macOS
 
@@ -124,6 +133,7 @@ Right Ctrl was chosen because holding it alone does nothing in Windows or common
 | Language | A specific language, or auto-detect |
 | Custom words | Names and terms Whisper should spell correctly |
 | Model (local) | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower |
+| Use NVIDIA GPU (local, Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. See [GPU acceleration](#gpu-acceleration-nvidia) |
 | Provider, URL, model, key (cloud) | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
 Settings, transcription history (`history.jsonl`), logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
@@ -144,7 +154,7 @@ flowchart LR
     K[Global hotkey<br/>pynput] -->|hold / release| UI[Tk main thread]
     UI -->|start / stop| R[Recorder<br/>16 kHz mono, in memory]
     R -->|chunks cut at pauses,<br/>while recording| W[Transcription worker]
-    W -->|local| FW[faster-whisper<br/>int8 on CPU]
+    W -->|local| FW[faster-whisper<br/>int8 on CPU, or NVIDIA GPU]
     W -->|optional| API[OpenAI-compatible API]
     W -->|text| UI
     UI --> C[Clipboard + auto-paste]
@@ -162,7 +172,9 @@ vibescribe/
   calls.py          call transcripts: merging turns, bleed filter, formats, renaming
   speakers.py       telling call speakers apart: voice fingerprints and grouping
   history.py        transcription history (history.jsonl)
-  transcriber.py    background worker, local model loading, chunked streams
+  transcriber.py    background worker and chunked streams
+  engines/          speech engines behind one interface: faster-whisper (local), cloud API
+  model_files.py    where downloaded models are kept
   cloud.py          optional OpenAI-compatible API client
   hotkeys.py        push-to-talk state machine + pynput listener
   settings.py       settings dataclass, load/save, migration
@@ -193,7 +205,7 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 ## Roadmap
 
 - A signed and notarized macOS app, and an Intel Mac build
-- Optional GPU acceleration (CUDA)
+- Faster local transcription on Apple Silicon
 - Close to tray instead of quitting
 - Search the transcription history
 

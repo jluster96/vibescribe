@@ -2,8 +2,17 @@ import threading
 
 import numpy as np
 
+from vibescribe import calls, cloud
 from vibescribe import transcriber as tr
+from vibescribe.engines import CloudEngine, FasterWhisperEngine
 from vibescribe.models import MODELS, whisper_language
+
+
+def local(model):
+    """A faster-whisper engine with a stand-in model, as if loaded."""
+    engine = FasterWhisperEngine("base")
+    engine._model, engine.loaded = model, True
+    return engine
 
 
 class FakeSegment:
@@ -35,13 +44,18 @@ def run(t, request):
 
 def test_local_transcription_options():
     t = tr.Transcriber(on_status=lambda s: None)
-    t._model = FakeModel()
+    model = FakeModel()
     result = run(
         t,
-        tr.Request(audio=np.zeros(16_000, np.float32), language="auto", vocabulary=" PostgreSQL "),
+        tr.Request(
+            audio=np.zeros(16_000, np.float32),
+            engine=local(model),
+            language="auto",
+            vocabulary=" PostgreSQL ",
+        ),
     )
     assert result == {"text": "Hello there.", "err": None}
-    kwargs = t._model.calls[0]
+    kwargs = model.calls[0]
     assert kwargs["language"] is None
     assert kwargs["initial_prompt"] == "PostgreSQL"
     assert kwargs["vad_filter"] is True
@@ -50,16 +64,16 @@ def test_local_transcription_options():
 
 def test_error_when_model_not_loaded():
     t = tr.Transcriber(on_status=lambda s: None)
-    result = run(t, tr.Request(audio=np.zeros(16_000, np.float32)))
+    result = run(t, tr.Request(audio=np.zeros(16_000, np.float32), engine=FasterWhisperEngine("x")))
     assert result["text"] is None
     assert "isn't loaded" in result["err"]
     t.shutdown()
 
 
 def test_cloud_without_key(monkeypatch):
-    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: None)
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: None)
     t = tr.Transcriber(on_status=lambda s: None)
-    result = run(t, tr.Request(audio=np.zeros(16_000, np.float32), engine="cloud"))
+    result = run(t, tr.Request(audio=np.zeros(16_000, np.float32), engine=CloudEngine()))
     assert "No API key" in result["err"]
     t.shutdown()
 
@@ -92,11 +106,11 @@ class TwoTrackModel:
 def test_call_transcript_labels_both_sides():
     statuses = []
     t = tr.Transcriber(on_status=statuses.append)
-    t._model = TwoTrackModel()
+    engine = local(TwoTrackModel())
     you = np.zeros(48_000, np.float32)
     you[0] = 0.1
     others = np.zeros(48_000, np.float32)
-    result = run(t, tr.Request(audio=you, others_audio=others))
+    result = run(t, tr.Request(audio=you, others_audio=others, engine=engine))
     assert result == {
         "text": "[00:00:00] You:\nHi, can you hear me?\n\n[00:00:01] Others:\nYes, loud and clear.",
         "err": None,
@@ -135,11 +149,12 @@ class OneLongSegmentModel:
 
 def test_call_splits_a_segment_around_the_other_side():
     t = tr.Transcriber(on_status=lambda s: None)
-    model = t._model = OneLongSegmentModel()
+    model = OneLongSegmentModel()
+    engine = local(model)
     you = np.zeros(16_000 * 12, np.float32)
     you[0] = 0.1
     others = np.zeros(16_000 * 12, np.float32)
-    result = run(t, tr.Request(audio=you, others_audio=others))
+    result = run(t, tr.Request(audio=you, others_audio=others, engine=engine))
     assert result["text"] == (
         "[00:00:00] You:\nTesting, one two.\n\n"
         "[00:00:04] Others:\nSome video audio.\n\n"
@@ -151,17 +166,17 @@ def test_call_splits_a_segment_around_the_other_side():
 
 def test_call_with_nothing_played_skips_the_other_track():
     t = tr.Transcriber(on_status=lambda s: None)
-    t._model = TwoTrackModel()
+    engine = local(TwoTrackModel())
     you = np.zeros(48_000, np.float32)
     you[0] = 0.1
-    result = run(t, tr.Request(audio=you, others_audio=np.zeros(0, np.float32)))
+    result = run(t, tr.Request(audio=you, others_audio=np.zeros(0, np.float32), engine=engine))
     assert result["text"] == "[00:00:00] You:\nHi, can you hear me?"
     t.shutdown()
 
 
 def test_cloud_call_shifts_chunk_times(monkeypatch):
-    monkeypatch.setattr(tr.cloud, "get_api_key", lambda url: "k")
-    monkeypatch.setattr(tr.calls, "chunk_bounds", lambda audio: [(0, 16_000), (16_000, 32_000)])
+    monkeypatch.setattr(cloud, "get_api_key", lambda url: "k")
+    monkeypatch.setattr(calls, "chunk_bounds", lambda audio: [(0, 16_000), (16_000, 32_000)])
     calls_made = []
 
     def fake_segments(audio, **kwargs):
@@ -169,10 +184,12 @@ def test_cloud_call_shifts_chunk_times(monkeypatch):
         n = len(calls_made)
         return [(0.2, 0.8, f"part {n}", ((0.2, 0.4, " part"), (0.5, 0.8, f" {n}")))]
 
-    monkeypatch.setattr(tr.cloud, "transcribe_segments", fake_segments)
+    monkeypatch.setattr(cloud, "transcribe_segments", fake_segments)
     t = tr.Transcriber(on_status=lambda s: None)
     request = tr.Request(
-        audio=np.zeros(32_000, np.float32), others_audio=np.zeros(0, np.float32), engine="cloud"
+        audio=np.zeros(32_000, np.float32),
+        others_audio=np.zeros(0, np.float32),
+        engine=CloudEngine(),
     )
     result = run(t, request)
     assert calls_made == [16_000, 16_000]

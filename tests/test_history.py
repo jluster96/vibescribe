@@ -16,7 +16,7 @@ from vibescribe.history import (
 def test_add_persists_between_sessions(tmp_path):
     path = tmp_path / "history.jsonl"
     h = History(path)
-    h.add(Entry("hello", engine="local", model="small", duration=2.5))
+    h.add(Entry("hello", engine="faster-whisper", model="small", duration=2.5))
     h.add(Entry("world"))
     again = History(path)
     assert [e.text for e in again.entries] == ["hello", "world"]
@@ -107,7 +107,7 @@ def test_day_label():
 
 def test_describe():
     when = datetime(2026, 12, 8, 14, 55).timestamp()
-    local = Entry("x", timestamp=when, engine="local", model="small", duration=9.6)
+    local = Entry("x", timestamp=when, engine="faster-whisper", model="small", duration=9.6)
     assert describe(local) == "2:55 PM · 10s · small model"
     cloud = Entry("x", timestamp=when, engine="cloud", model="whisper-1", duration=0.4)
     assert describe(cloud) == "2:55 PM · whisper-1"
@@ -120,6 +120,13 @@ def test_old_entries_load_as_dictations(tmp_path):
     entries = History(path).entries
     assert [e.kind for e in entries] == ["dictation", "dictation"]
     assert not entries[0].is_call
+    # "local" was faster-whisper before engines had ids.
+    assert entries[0].engine == "faster-whisper"
+    assert describe(entries[0]).endswith("small model")
+
+
+def test_an_unknown_engine_shows_its_model_as_is():
+    assert describe(Entry("x", timestamp=0, engine="gone", model="m1")).endswith(" · m1")
 
 
 def test_call_entries_round_trip(tmp_path):

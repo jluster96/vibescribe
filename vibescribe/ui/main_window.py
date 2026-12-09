@@ -25,7 +25,7 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, chunker, levels
+from vibescribe import audio, calls, chunker, engines, levels
 from vibescribe import settings as settings_store
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
@@ -148,10 +148,10 @@ class MainWindow:
         self.transcriber = Transcriber(
             on_status=lambda t: self.post(lambda: self._on_engine_status(t))
         )
-        if settings.engine == "local":
-            self.transcriber.load_model(settings.model)
-        else:
-            self._set_status("Ready")
+        self._engines = engines.EngineCache()
+        # The engine new recordings use; a new one when its settings change.
+        self.engine = self._engines.get(settings)
+        self.transcriber.use(self.engine)
 
         self.hotkeys = HotkeyListener(
             settings.hotkey,
@@ -803,9 +803,8 @@ class MainWindow:
 
     def _finish_live(self, live: LiveRecording, paste: bool) -> None:
         """Wait for the stream's last chunks, then use its transcript like any other."""
-        meta = self._meta(live.duration, is_call=live.stream.is_call)
-        if live.stream.model_name:
-            meta["model"] = live.stream.model_name  # the one its chunks used
+        # The engine its chunks used, even if Settings changed it meanwhile.
+        meta = self._meta(live.stream.request, live.duration, is_call=live.stream.is_call)
         job = self._start_job()
         live.job = job
         self._streams[job] = live.stream
@@ -859,6 +858,9 @@ class MainWindow:
     # --- transcription ---------------------------------------------------
 
     def _on_engine_status(self, text: str) -> None:
+        dialog = self._settings_dialog
+        if dialog is not None and dialog.win.winfo_exists():
+            dialog.refresh_engine_status()
         if text.startswith("Transcribing call") and self._jobs:
             self._set_status(text)  # a call's progress, side by side
             return
@@ -871,22 +873,19 @@ class MainWindow:
         """A transcription request with the current settings."""
         s = self.settings
         return Request(
-            engine=s.engine,
+            engine=self.engine,
             language=s.language,
             vocabulary=s.vocabulary,
-            cloud_base_url=s.cloud_base_url,
-            cloud_model=s.cloud_model,
             speakers=s.call_speakers,
             **tracks,
         )
 
-    def _meta(self, duration: float, is_call: bool) -> dict:
+    @staticmethod
+    def _meta(request: Request, duration: float, is_call: bool) -> dict:
         """What a history entry records besides the text."""
-        s = self.settings
-        model = s.cloud_model if s.engine == "cloud" else (self.transcriber.model_name or s.model)
         return {
-            "engine": s.engine,
-            "model": model,
+            "engine": request.engine.id,
+            "model": request.engine.model_name,
             "duration": duration,
             "kind": "call" if is_call else "dictation",
         }
@@ -908,7 +907,9 @@ class MainWindow:
             )
         else:
             request = self._request(audio=audio.to_float32(self._last_audio))
-        meta = self._meta(audio.duration_seconds(self._last_audio), is_call=call is not None)
+        meta = self._meta(
+            request, audio.duration_seconds(self._last_audio), is_call=call is not None
+        )
         job = self._start_job()
         self._set_status("Transcribing\u2026")
         self._refresh_state()
@@ -1070,11 +1071,10 @@ class MainWindow:
         if new.hotkey != old.hotkey:
             self.hotkeys.set_hotkey(new.hotkey)
             self._update_hint()
-        local_now = new.engine == "local"
-        if local_now and (new.model != old.model or old.engine != "local"):
-            self.transcriber.load_model(new.model)
-        elif not local_now and old.engine == "local":
-            self._set_status("Ready")
+        engine = self._engines.get(new)
+        if engine is not self.engine:
+            self.engine = engine
+            self.transcriber.use(engine)
         if new.save_history != old.save_history:
             self.history.set_persist(new.save_history)
 
