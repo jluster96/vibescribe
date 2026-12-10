@@ -59,8 +59,9 @@ jobs:
           if-no-files-found: error
 
   # Compares the prototype with faster-whisper on an Apple Silicon runner's CPU,
-  # as bench/compare.py does on a PC. Runners are VMs, so Metal may not be
-  # usable: the last step tries it and reports what happened.
+  # on the bench/dataset.py test set, as bench/compare.py does on a PC. Not on
+  # Metal: the runner is a VM whose GPU is emulated (about 100x slower than its
+  # CPU), so a real Mac is needed for that.
   bench-macos:
     needs: build
     runs-on: macos-latest
@@ -73,38 +74,24 @@ jobs:
       - run: chmod +x bin/vibescribe-rs
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - name: Speech clip
-        # The same sentence as the Windows text-to-speech clip, as 16 kHz WAV.
-        run: |
-          say -o tts.wav --file-format=WAVE --data-format=LEI16@16000 \
-            "Push to talk dictation should feel instant. Hold the key, say a sentence or two, \
-          and the text appears where the cursor is. This recording checks how fast the rust \
-          prototype transcribes compared with the Python app."
-      - name: Compare on the CPU (base, beam 5 and greedy)
+      - name: Test set
+        run: uv run python prototype-rs/bench/dataset.py
+      - name: Compare on the CPU
         run: |
           threads=$(sysctl -n hw.ncpu)
           {
             echo "## macOS CPU comparison"
             echo
-            echo "$(sysctl -n machdep.cpu.brand_string), $threads cores, \`base\`"
-            for beam in 5 1; do
-              echo
-              echo "### Beam $beam"
-              uv run python prototype-rs/bench/compare.py tts.wav --model base \
-                --ggml ggml-base-q8_0.bin --exe bin/vibescribe-rs \
-                --threads "$threads" --beam "$beam" --startups 3
+            echo "$(sysctl -n machdep.cpu.brand_string), $threads cores"
+            for model in base turbo; do
+              ggml=ggml-base-q8_0.bin
+              [ $model = turbo ] && ggml=ggml-large-v3-turbo-q8_0.bin
+              for beam in 5 1; do
+                echo
+                echo "### $model, beam $beam"
+                uv run --with whisper-normalizer python prototype-rs/bench/compare.py \
+                  --dataset --model $model --ggml $ggml --exe bin/vibescribe-rs \
+                  --threads "$threads" --beam "$beam" --startups 3 | grep -v '^Transcripts:'
+              done
             done
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Try Metal
-        run: |
-          models=prototype-rs/models
-          {
-            echo
-            echo "## whisper.cpp on Metal (beam 5)"
-            echo
-            echo '```'
-            bin/vibescribe-rs bench --model $models/ggml-base-q8_0.bin \
-              --vad $models/ggml-silero-v5.1.2.bin --runs 3 tts.wav 2>&1 \
-              || echo "Metal run failed (exit $?)"
-            echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

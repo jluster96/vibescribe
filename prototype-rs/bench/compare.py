@@ -1,6 +1,11 @@
 """Compare the Rust prototype with faster-whisper (the Python app's engine).
 
-Build the prototype first (see prototype-rs/README.md), then from the repo root:
+Build the prototype first (see prototype-rs/README.md). Then, from the repo root,
+on the test set from `dataset.py` (speed and word error rate):
+
+    uv run --with whisper-normalizer python prototype-rs/bench/compare.py --dataset --model base
+
+or on your own recordings (speed only):
 
     uv run python prototype-rs/bench/compare.py recording.wav --model base
 
@@ -9,11 +14,14 @@ English, no conditioning on previous text, the same CPU thread count):
 
 - Startup: wall time from launching the process until the model is loaded and
   warmed up and the process has exited.
-- Transcription: time for each of --runs passes over the WAV, after warm-up.
+- Per clip: the median of --runs transcriptions of each clip, after warm-up,
+  the way push-to-talk transcribes one dictation at a time.
+- Word error rate: against the dataset's reference text, after Whisper's
+  English text normalizer (case, punctuation, numbers, fillers like "uh").
 - Size: the Rust binary, and the packaged Python app if `dist/` has one.
 
-The whisper.cpp model and the Silero VAD model are downloaded into
-prototype-rs/models/ the first time.
+The whisper.cpp and Silero VAD models are downloaded into prototype-rs/models/
+the first time. Each run's transcripts are saved in prototype-rs/models/results/.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROTO = ROOT / "prototype-rs"
 MODELS = PROTO / "models"
+DATASET = MODELS / "dataset" / "manifest.json"
 EXE = (
     PROTO
     / "target"
@@ -40,6 +49,7 @@ GGML_NAMES = {"turbo": "large-v3-turbo"}
 VAD_REPO, VAD_FILE = "ggml-org/whisper-vad", "ggml-silero-v5.1.2.bin"
 
 # Run in a child process, so its startup includes Python and the imports.
+# Takes one argument, a JSON object with the settings.
 PYTHON_CHILD = r"""
 import json, sys, time, wave
 t0 = time.perf_counter()
@@ -48,11 +58,11 @@ from faster_whisper import WhisperModel
 t_import = time.perf_counter()
 
 def read_wav(path):
-    # 16-bit PCM, as `vibescribe-rs run --save-wav` writes. Like the app, this
-    # hands faster-whisper a float array (its decode_audio needs PyAV).
+    # 16-bit PCM, as dataset.py and `vibescribe-rs run --save-wav` write. Like
+    # the app, this hands faster-whisper a float array.
     with wave.open(path) as w:
         if w.getsampwidth() != 2:
-            sys.exit("compare.py needs a 16-bit PCM WAV")
+            sys.exit("compare.py needs 16-bit PCM WAV files")
         rate, channels = w.getframerate(), w.getnchannels()
         data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     audio = data.reshape(-1, channels).mean(axis=1).astype(np.float32) / 32768
@@ -61,32 +71,32 @@ def read_wav(path):
         audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
     return audio.astype(np.float32)
 
-name, wav, device = sys.argv[1], sys.argv[2], sys.argv[5]
-threads, runs, beam = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[6])
-if device == "cuda":
+c = json.loads(sys.argv[1])
+if c["device"] == "cuda":
     from vibescribe.engines.local_whisper import add_cuda_dll_dirs
     add_cuda_dll_dirs()
 # The app's compute types: int8 on the CPU, float16 on the GPU.
-compute = "float16" if device == "cuda" else "int8"
-model = WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads)
+compute = "float16" if c["device"] == "cuda" else "int8"
+model = WhisperModel(c["model"], device=c["device"], compute_type=compute, cpu_threads=c["threads"])
 t_load = time.perf_counter()
 list(model.transcribe(np.zeros(8000, dtype=np.float32), language="en")[0])
 t_ready = time.perf_counter()
-times, text, audio_s = [], "", 0.0
-if wav:
+files = []
+for wav in c["wavs"]:
     audio = read_wav(wav)
-    audio_s = len(audio) / 16000
-    for _ in range(runs):
+    runs, text = [], ""
+    for _ in range(c["runs"]):
         t = time.perf_counter()
         segments, _ = model.transcribe(
             audio, language="en", vad_filter=True,
-            condition_on_previous_text=False, beam_size=beam,
+            condition_on_previous_text=False, beam_size=c["beam"],
         )
         text = "".join(s.text for s in segments).strip()
-        times.append(time.perf_counter() - t)
+        runs.append(time.perf_counter() - t)
+    files.append({"audio_s": len(audio) / 16000, "runs_s": runs, "text": text})
 print(json.dumps({
     "import_s": t_import - t0, "load_s": t_load - t_import, "warmup_s": t_ready - t_load,
-    "audio_s": audio_s, "runs_s": times, "text": text,
+    "files": files,
 }))
 """
 
@@ -115,9 +125,40 @@ def size_mb(path: Path) -> float | None:
     return sum(p.stat().st_size for p in files) / 1e6
 
 
+def word_errors(reference: str, hypothesis: str) -> tuple[int, int]:
+    """(word edits, reference words): the Levenshtein distance over words."""
+    ref, hyp = reference.split(), hypothesis.split()
+    previous = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        current = [i]
+        for j, h in enumerate(hyp, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (r != h)))
+        previous = current
+    return previous[-1], len(ref)
+
+
+def wer_by_source(clips: list[dict], texts: list[str], normalize) -> dict[str, float]:  # noqa: ANN001
+    """Word error rate for each source and overall, in percent."""
+    totals: dict[str, list[int]] = {}
+    for clip, text in zip(clips, texts, strict=True):
+        edits, words = word_errors(normalize(clip["text"]), normalize(text))
+        for key in (clip["source"], "all"):
+            pair = totals.setdefault(key, [0, 0])
+            pair[0] += edits
+            pair[1] += words
+    return {k: 100 * e / max(w, 1) for k, (e, w) in totals.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("wav", help="a recording, e.g. saved with `vibescribe-rs run --save-wav`")
+    parser.add_argument("wavs", nargs="*", type=Path, help="recordings (16-bit PCM WAV)")
+    parser.add_argument(
+        "--dataset",
+        nargs="?",
+        const=DATASET,
+        type=Path,
+        help="a dataset.py manifest (default: the one in prototype-rs/models/dataset/)",
+    )
     parser.add_argument("--model", default="base", help="faster-whisper model name (default: base)")
     parser.add_argument(
         "--ggml", help="whisper.cpp model file name, e.g. ggml-base-q8_0.bin (default: f16)"
@@ -130,62 +171,134 @@ def main() -> None:
     parser.add_argument(
         "--gpu", action="store_true", help="faster-whisper on CUDA; the Rust build's GPU backend"
     )
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=1, help="transcriptions of each clip")
     parser.add_argument("--startups", type=int, default=3, help="startup measurements each")
+    parser.add_argument("--label", help="name for the results file (default: from the settings)")
     args = parser.parse_args()
+
+    clips: list[dict] = []
+    if args.dataset:
+        manifest = json.loads(args.dataset.read_text(encoding="utf-8"))
+        clips = [{**c, "path": str(args.dataset.parent / c["path"])} for c in manifest]
+    clips += [{"id": p.stem, "source": "wav", "path": str(p), "text": None} for p in args.wavs]
+    if not clips:
+        parser.error("give WAV files or --dataset")
+    normalize = None
+    if any(c["text"] for c in clips):
+        try:
+            from whisper_normalizer.english import EnglishTextNormalizer
+        except ImportError:
+            sys.exit("Word error rates need `uv run --with whisper-normalizer ...`")
+        normalize = EnglishTextNormalizer()
 
     exe = args.exe
     if not exe.exists():
         sys.exit(f"{exe} not found: build it with `cargo build --release` in prototype-rs/")
     ggml_name = args.ggml or f"ggml-{GGML_NAMES.get(args.model, args.model)}.bin"
     device = "cuda" if args.gpu else "cpu"
-    print(f"Models: faster-whisper {args.model} ({device}), whisper.cpp {ggml_name}")
+    print(f"Models: faster-whisper {args.model} ({device}), whisper.cpp {ggml_name} ({exe.name})")
     ggml = download("ggerganov/whisper.cpp", ggml_name)
     vad = download(VAD_REPO, VAD_FILE)
 
-    def py(wav: str, runs: int) -> list[str]:
-        extra = [str(args.threads), str(runs), device, str(args.beam)]
-        return [sys.executable, "-c", PYTHON_CHILD, args.model, wav, *extra]
+    def py(wavs: list[str], runs: int) -> list[str]:
+        settings = {
+            "model": args.model,
+            "device": device,
+            "threads": args.threads,
+            "beam": args.beam,
+            "runs": runs,
+            "wavs": wavs,
+        }
+        return [sys.executable, "-c", PYTHON_CHILD, json.dumps(settings)]
 
     rs = [str(exe), "bench", "--json", "--model", str(ggml), "--vad", str(vad)]
-    rs += ["--threads", str(args.threads), "--runs", str(args.runs), "--beam", str(args.beam)]
+    rs += ["--threads", str(args.threads), "--beam", str(args.beam)]
     if not args.gpu:
         rs.append("--cpu")
 
     # Once each first, so downloads and a cold disk cache don't count.
-    timed(py("", 1))
+    timed(py([], 1))
     timed([*rs, "--ready-only"])
-
-    py_start = [timed(py("", 1))[0] for _ in range(args.startups)]
+    py_start = [timed(py([], 1))[0] for _ in range(args.startups)]
     rs_start = [timed([*rs, "--ready-only"])[0] for _ in range(args.startups)]
-    _, py_run = timed(py(args.wav, args.runs))
-    _, rs_run = timed([*rs, args.wav])
 
-    audio_s = rs_run["audio_s"]
-    py_t, rs_t = statistics.median(py_run["runs_s"]), statistics.median(rs_run["runs_s"])
-    dist = ROOT / "dist" / ("VibeScribe.app" if sys.platform == "darwin" else "VibeScribe")
-    py_size = size_mb(dist)
+    wavs = [c["path"] for c in clips]
+    _, py_run = timed(py(wavs, args.runs))
+    _, rs_run = timed([*rs, "--runs", str(args.runs), *wavs])
+
+    audio_s = sum(f["audio_s"] for f in rs_run["files"])
+    results = {}
+    for name, run in (("python", py_run), ("rust", rs_run)):
+        per_clip = [statistics.median(f["runs_s"]) for f in run["files"]]
+        texts = [f["text"] for f in run["files"]]
+        results[name] = {
+            "per_clip": per_clip,
+            "texts": texts,
+            "wer": wer_by_source(clips, texts, normalize) if normalize else {},
+        }
+
+    label = args.label or (
+        f"{args.model}-{ggml_name.removesuffix('.bin')}-{device}-beam{args.beam}-{exe.stem}"
+    )
+    out = MODELS / "results" / f"{label}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps(
+            {
+                "settings": vars(args) | {"dataset": str(args.dataset), "exe": str(exe)},
+                "clips": [
+                    {
+                        "id": c["id"],
+                        "reference": c["text"],
+                        "python": results["python"]["texts"][i],
+                        "rust": results["rust"]["texts"][i],
+                        "python_s": results["python"]["per_clip"][i],
+                        "rust_s": results["rust"]["per_clip"][i],
+                    }
+                    for i, c in enumerate(clips)
+                ],
+            },
+            indent=1,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
 
     def mb(value: float | None) -> str:
-        return f"{value:.0f} MB" if value is not None else "n/a (build with PyInstaller)"
+        return f"{value:.0f} MB" if value is not None else "n/a"
 
-    print()
+    def row(title: str, py_value: str, rs_value: str) -> None:
+        print(f"| {title} | {py_value} | {rs_value} |")
+
+    p, r = results["python"], results["rust"]
     where = "GPU" if args.gpu else f"CPU, {args.threads} threads"
-    print(f"Audio: {audio_s:.1f} s, {where}, beam {args.beam}, median of {args.runs} runs")
+    print()
+    print(f"{len(clips)} clips, {audio_s / 60:.1f} min of audio, {where}, beam {args.beam}")
     print()
     print("| | Python (faster-whisper) | Rust (whisper.cpp) |")
     print("|---|---|---|")
-    print(
-        f"| Startup to ready (median of {args.startups}) "
-        f"| {statistics.median(py_start):.2f} s | {statistics.median(rs_start):.2f} s |"
+    row(
+        f"Startup to ready (median of {args.startups})",
+        f"{statistics.median(py_start):.2f} s",
+        f"{statistics.median(rs_start):.2f} s",
     )
-    print(f"| Transcription | {py_t:.2f} s | {rs_t:.2f} s |")
-    print(f"| Real-time factor | {py_t / audio_s:.3f} | {rs_t / audio_s:.3f} |")
-    print(f"| App size | {mb(py_size)} | {mb(size_mb(exe))} |")
-    print(f"| Model size | (Hugging Face cache) | {mb(size_mb(ggml))} |")
+    row(
+        "Time per clip (mean)",
+        f"{statistics.mean(p['per_clip']):.2f} s",
+        f"{statistics.mean(r['per_clip']):.2f} s",
+    )
+    row(
+        "Real-time factor",
+        f"{sum(p['per_clip']) / audio_s:.3f}",
+        f"{sum(r['per_clip']) / audio_s:.3f}",
+    )
+    for source in sorted(p["wer"], key=lambda s: (s == "all", s)):
+        row(f"WER, {source}", f"{p['wer'][source]:.1f}%", f"{r['wer'][source]:.1f}%")
+    dist = ROOT / "dist" / ("VibeScribe.app" if sys.platform == "darwin" else "VibeScribe")
+    row("App size", mb(size_mb(dist)), mb(size_mb(exe)))
+    row("Model size", "(Hugging Face cache)", mb(size_mb(ggml)))
     print()
-    print(f"Python: {py_run['text']}")
-    print(f"Rust:   {rs_run['text']}")
+    print(f"Transcripts: {out}")
 
 
 if __name__ == "__main__":

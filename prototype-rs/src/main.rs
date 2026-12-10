@@ -31,7 +31,7 @@ VibeScribe Rust prototype
 
 USAGE:
   vibescribe-rs run   --model <ggml.bin> [options]   push-to-talk: hold the hotkey, speak, release
-  vibescribe-rs bench --model <ggml.bin> [options] <audio.wav>
+  vibescribe-rs bench --model <ggml.bin> [options] <audio.wav>...
   vibescribe-rs bench --model <ggml.bin> --ready-only        load and warm up, then exit
 
 OPTIONS:
@@ -494,33 +494,51 @@ fn bench(options: Options, started: Instant) -> Result<()> {
     let warmup_s = t.elapsed().as_secs_f64();
     let ready_s = started.elapsed().as_secs_f64();
 
-    let (mut audio_s, mut runs, mut text) = (0.0, Vec::new(), String::new());
+    // Each file: its length in seconds, the time of each run, and the text.
+    let mut results: Vec<(f64, Vec<f64>, String)> = Vec::new();
     if !options.ready_only {
-        let wav = options.files.first().context("bench needs a WAV file")?;
-        let audio = read_wav(wav)?;
-        audio_s = audio.len() as f64 / f64::from(SAMPLE_RATE);
-        for _ in 0..options.runs.max(1) {
-            let t = Instant::now();
-            text = engine.transcribe(&audio, true)?;
-            runs.push(t.elapsed().as_secs_f64());
+        if options.files.is_empty() {
+            bail!("bench needs a WAV file");
+        }
+        for wav in &options.files {
+            let audio = read_wav(wav)?;
+            let audio_s = audio.len() as f64 / f64::from(SAMPLE_RATE);
+            let (mut runs, mut text) = (Vec::new(), String::new());
+            for _ in 0..options.runs.max(1) {
+                let t = Instant::now();
+                text = engine.transcribe(&audio, true)?;
+                runs.push(t.elapsed().as_secs_f64());
+            }
+            results.push((audio_s, runs, text));
         }
     }
 
     if options.json {
-        let runs: Vec<String> = runs.iter().map(|r| format!("{r:.3}")).collect();
+        let files: Vec<String> = results
+            .iter()
+            .map(|(audio_s, runs, text)| {
+                let runs: Vec<String> = runs.iter().map(|r| format!("{r:.3}")).collect();
+                format!(
+                    "{{\"audio_s\": {audio_s:.3}, \"runs_s\": [{}], \"text\": {}}}",
+                    runs.join(", "),
+                    json_string(text)
+                )
+            })
+            .collect();
         println!(
             "{{\"load_s\": {load_s:.3}, \"warmup_s\": {warmup_s:.3}, \"ready_s\": {ready_s:.3}, \
-             \"audio_s\": {audio_s:.3}, \"runs_s\": [{}], \"text\": {}}}",
-            runs.join(", "),
-            json_string(&text)
+             \"files\": [{}]}}",
+            files.join(", ")
         );
     } else {
         println!("load {load_s:.2} s, warm-up {warmup_s:.2} s, ready {ready_s:.2} s after start");
-        for (i, r) in runs.iter().enumerate() {
-            println!("run {}: {r:.2} s for {audio_s:.1} s of audio", i + 1);
-        }
-        if !text.is_empty() {
-            println!("{text}");
+        for (wav, (audio_s, runs, text)) in options.files.iter().zip(&results) {
+            for (i, r) in runs.iter().enumerate() {
+                println!("{wav} run {}: {r:.2} s for {audio_s:.1} s of audio", i + 1);
+            }
+            if !text.is_empty() {
+                println!("{text}");
+            }
         }
     }
     Ok(())
