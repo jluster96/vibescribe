@@ -87,21 +87,32 @@ needs Accessibility, Input Monitoring and Microphone permission.
 
 ## Compare with the Python app
 
-From the repo root (downloads the models the first time):
+`bench/dataset.py` downloads a test set of 44 dictation-length clips (4–20 s, 6.5 min in
+all) with reference transcripts into `models\dataset\`:
+
+- **LibriSpeech test-clean**: clean read speech.
+- **LibriSpeech test-other**: harder read speech, with accents and noisier recordings.
+- **Earnings-22**: spontaneous speech from earnings calls, with fillers, accents and
+  phone-quality audio. It's the closest to dictation.
+
+`bench/compare.py --dataset` then transcribes every clip with both engines. Each engine runs in
+its own process and loads the model once, like push-to-talk. The script reports startup time,
+mean time per clip, real-time factor, and word error rate (WER) for each source. WER is computed
+after Whisper's English text normalizer, so case, punctuation, numbers and fillers don't count.
 
 ```powershell
-uv run python prototype-rs/bench/compare.py prototype-rs/models/last.wav --model base
+uv run python prototype-rs/bench/dataset.py
+uv run --with whisper-normalizer python prototype-rs/bench/compare.py --dataset --model base --ggml ggml-base-q8_0.bin
 ```
 
-It runs each engine in its own process and prints a table: time from launch until ready, time
-to transcribe the WAV, and app size. For the Python app's size, build it first with
-`uv run pyinstaller --noconfirm VibeScribe.spec`. Try `--model turbo` too, and
-`--ggml ggml-base-q8_0.bin`: faster-whisper runs int8 models, while the default whisper.cpp
-files are f16. A quantized file is the closer match.
+Options: `--model turbo --ggml ggml-large-v3-turbo-q8_0.bin`, `--beam 1` (greedy), `--gpu`
+(faster-whisper on CUDA, and the Rust build's GPU backend), `--exe` (a GPU build), `--threads`.
+WAV files instead of `--dataset` (e.g. your own, saved with `run --save-wav`) give speed only.
+Each run's transcripts are saved in `models\results\`. Use quantized whisper.cpp models
+(`q8_0`): faster-whisper runs int8 on the CPU.
 
 The **Rust prototype** workflow builds the binary on Windows and macOS for every PR that changes
-this folder and reports its size in the run summary. It also runs this comparison on a macOS
-runner's CPU.
+this folder and reports its size. It also runs this comparison on a macOS runner's CPU.
 
 ## What #19 asked
 
@@ -111,88 +122,105 @@ runner's CPU.
 - [x] **Language selection**: `set_language`, including `"auto"`.
 - [x] **VAD**: built into whisper.cpp (Silero, `enable_vad` + `set_vad_model_path`). It needs a
       separate small model file, about 1 MB.
-- [x] **Binary size**, **startup time** and **CPU transcription speed**: see Results.
-- [x] **macOS CPU speed**: see Results (macOS).
+- [x] **Size, startup, speed and accuracy** on Windows (CPU, CUDA, Vulkan) and on the macOS
+      CPU: see Results.
 - [ ] **Metal on an Apple Silicon Mac**: not measured yet. It needs a real Mac, because the CI
       runner's GPU is emulated.
 - [ ] **Effort to reach feature parity**: not estimated yet.
 
 ## Results
 
-Windows 11, Intel Core i9-13900H, CPU only, 4 threads, the `base` model (the app's default).
-The audio is 14.9 s of Windows text-to-speech, and both engines transcribed it word for word.
+All results use the 44-clip test set: beam 5 unless noted, VAD, English, and whisper.cpp's
+`q8_0` models unless noted. "Per clip" is the mean time to transcribe one clip, the wait after
+releasing the key for a dictation of that length. WER is over all 44 clips (lower is better).
+Earnings-22 alone is about 20–28% for every engine, because its references keep repeated words
+that Whisper drops.
 
-| | Python (faster-whisper, int8) | Rust (whisper.cpp, f16) | Rust (whisper.cpp, q8_0) |
+**Size:** 1.7 MB for the Rust binary (CPU build; 2.3 MB on macOS with Metal), against about
+265 MB for the PyInstaller app. GPU builds: 55 MB (Vulkan) and 112 MB (CUDA, plus about 550 MB
+of NVIDIA's cuBLAS DLLs). Models are separate in both, and similar in size.
+
+### Windows: Intel Core i9-13900H, 4 CPU threads
+
+| | faster-whisper | whisper.cpp |
+|---|---|---|
+| `base`: per clip | **0.60 s** | 1.68 s |
+| `base`: WER | **11.0%** | 12.1% |
+| `base`: startup | 3.7 s | **1.1 s** |
+| `turbo`: per clip | **9.9 s** | 26.7 s |
+| `turbo`: WER | **8.1%** | 8.6% |
+| `turbo`: startup | **12.9 s** | 25.6 s |
+
+### Windows GPU: RTX 3050 Laptop (4 GB)
+
+faster-whisper uses CUDA float16, as the app does.
+
+| | faster-whisper, CUDA | whisper.cpp, CUDA | whisper.cpp, Vulkan |
 |---|---|---|---|
-| Startup to ready | 5.3–5.8 s | 2.3 s | 2.0 s |
-| Transcription (median of 3) | **1.41–1.49 s** | 2.67 s | 2.29 s |
-| Real-time factor | 0.10 | 0.18 | 0.15 |
-| Program size | ~265 MB (PyInstaller) | **1.7 MB** | **1.7 MB** |
-| Model size | ~145 MB | 148 MB | 82 MB |
+| `base`: per clip | **0.26 s** | 0.38 s | 0.92 s |
+| `base`: WER | **10.8%** | 11.4% | 13.2% |
+| `base`: startup | 3.3 s | **0.8 s** | 1.6 s |
+| `turbo`: per clip | **1.17 s** | 1.82 s | 4.73 s |
+| `turbo`: per clip, greedy | **1.18 s** | 1.75 s | 4.08 s |
+| `turbo`: WER | 8.0% | 8.6% (`q5_0`: **7.6%**, but 3.0 s per clip) | 9.0% |
+| `turbo`: startup | 5.3 s | **3.1 s** | 7.7 s |
 
-- **Size:** a Rust build is about 150× smaller. The CI builds are about the same size on macOS
-  with Metal.
-- **Startup:** Rust is ready 3× sooner. Most of its 2 s is the warm-up pass over silence, which
-  a real app would run in the background with the window already up. The model itself loads in
-  0.2–0.3 s.
-- **Speed:** on the CPU, faster-whisper (CTranslate2) is about **1.5× faster** than whisper.cpp,
-  even with the 8-bit model. A rewrite doesn't make Windows CPU transcription faster.
+### macOS CPU: GitHub's M1 runner (a VM, 3 cores, 3 threads)
 
-### Why faster-whisper is faster on the CPU
+| | faster-whisper | whisper.cpp |
+|---|---|---|
+| `base`: per clip | **1.24 s** | 1.39 s |
+| `base`: per clip, greedy | 0.99 s | 1.02 s |
+| `base`: WER | **11.7%** | 12.3% |
+| `base`: startup | 6.0 s | **1.7 s** |
+| `turbo`: per clip | **10.7 s** | 12.4 s |
+| `turbo`: per clip, greedy | 11.0 s | **9.7 s** |
+| `turbo`: WER | 8.0% | 8.0% |
+| `turbo`: startup | 25.4 s | **14.9 s** |
 
-The cause isn't beam search. With greedy decoding (`--beam 1`) the gap is about the same
-(0.56 s against 0.95 s) as with beam 5 (1.49 s against 2.29 s). CTranslate2 runs Whisper's
-matrix multiplies as int8 through Intel's oneDNN and fuses the model's layers into optimized
-kernels. ggml's generic CPU kernels are slower at the same work on an Intel chip. More threads
-don't help: past the 6 performance cores of the i9-13900H, extra threads land on the slower
-efficiency cores.
+### What the results say
 
-### GPU (RTX 3050 Laptop, 4 GB, driver 555.99)
+- **Accuracy is about the same.** whisper.cpp's WER is within about 0.5–1 point of
+  faster-whisper everywhere except Vulkan with `base`. `turbo` cuts WER from about 11% to 8%
+  with either engine.
+- **On Windows, faster-whisper is faster at everything except startup.** On the CPU it's 2.7–2.8×
+  faster; on CUDA, 1.5× faster; on Vulkan, 3.5–4× faster. On these short clips the gap is wider
+  than on the single 15 s clip measured earlier (1.5× on the CPU): whisper.cpp pays a larger
+  fixed cost per transcription.
+- **On the Mac CPU it's close to even.** faster-whisper is 10–15% faster with beam 5, and
+  whisper.cpp about 10% faster with `turbo` and greedy. The earlier single-clip result
+  (whisper.cpp 15% faster) didn't hold up on the test set. Metal, where whisper.cpp should win
+  clearly, still needs a real Mac.
+- **Beam search isn't the cause.** Greedy decoding barely changes either engine's time on CUDA
+  with `turbo`. The cost is in the encoder, which runs a full 30 s window for every clip.
+- **Quantization:** with whisper.cpp on CUDA, `q5_0` had the best WER here (7.6%) but was 1.6×
+  slower than `q8_0` on this GPU.
+- **Startup:** whisper.cpp starts 2–4× faster with `base`. With `turbo` on the PC CPU it's slower,
+  because its warm-up pass over silence makes the big model write invented text. A real app
+  would warm up differently, or in the background.
+- **The subgen benchmark** (Tesla P4, `turbo`) found whisper.cpp 1.3× faster than faster-whisper
+  int8. That card is Pascal, where faster-whisper can't use float16. On this RTX card, with
+  tensor cores and float16, faster-whisper is ahead, as the subgen author expected.
 
-Same clip, `base`. faster-whisper uses CUDA float16, as the app does; whisper.cpp uses the q8_0
-model.
+### Why faster-whisper is faster on Intel CPUs
 
-| | faster-whisper, CUDA | whisper.cpp, CUDA 12.5 | whisper.cpp, Vulkan |
-|---|---|---|---|
-| Transcription, beam 5 (the app) | **0.35–0.57 s** | 0.53 s | 1.42 s |
-| Transcription, greedy | 0.26–0.28 s | 0.33 s | 0.56 s |
-| Startup to ready | 3.6–4.2 s | **0.8 s** | 1.5–3.0 s |
-| Binary | (Python app) | 112 MB | 55 MB |
-| GPU libraries the user needs | cuBLAS + cuDNN, ~1.3 GB download (#36) | cuBLAS + cudart, ~550 MB | none: `vulkan-1.dll` comes with the driver |
+The cause isn't beam search: with greedy decoding the gap is about the same. CTranslate2 runs
+Whisper's matrix multiplies as int8 through Intel's oneDNN and fuses the model's layers into
+optimized kernels. ggml's generic CPU kernels are slower at the same work on an Intel chip, and
+on ARM (the Mac) neither engine has that advantage. More threads don't help: past the 6
+performance cores of the i9-13900H, extra threads land on the slower efficiency cores.
 
-- **CUDA** almost matches faster-whisper (1.2–1.5× slower) and starts 4× sooner, but it doesn't
-  remove #36's problem. It still needs NVIDIA's cuBLAS (`cublasLt64_12.dll` alone is 456 MB),
-  and it runs only on NVIDIA cards.
-- **Vulkan** needs nothing beyond the graphics driver and works on NVIDIA, AMD and Intel GPUs.
-  With beam 5 it's slow, though: whisper.cpp runs each beam as a separate decode, and on the GPU
-  that overhead is larger than the math. Greedy decoding on Vulkan (0.56 s) is close to CUDA.
+### GPU notes
+
+- **CUDA** still needs NVIDIA's cuBLAS (`cublasLt64_12.dll` alone is 456 MB) and only runs on
+  NVIDIA cards, so it doesn't remove #36's download.
+- **Vulkan** needs nothing beyond the graphics driver and works on NVIDIA, AMD and Intel GPUs,
+  but it was the slowest GPU option here.
 - **Vulkan didn't see the RTX at first.** This PC's NVIDIA driver hadn't registered its Vulkan
   driver (`VulkanDriverName` empty in the display adapter's registry key), so whisper.cpp
   silently ran on the Intel iGPU. The numbers above set `VK_DRIVER_FILES` to the driver's
   `nv-vk64.json` to work around it, and reinstalling the driver should fix it properly. A
-  shipped Vulkan build would need to show which GPU it's using, since this failure is silent.
-
-### macOS (CI runner)
-
-The workflow's `bench-macos` job runs `compare.py` on GitHub's Apple Silicon runner: an
-**M1 virtual machine with 3 cores**. It uses the same sentence spoken by macOS `say` (12.1 s),
-`base`, whisper.cpp's q8_0 model and 3 threads each. Results are in the run summary.
-
-| CPU | faster-whisper (int8) | whisper.cpp (q8_0) |
-|---|---|---|
-| Transcription, beam 5 | 0.98 s | **0.85 s** |
-| Transcription, greedy | 0.75 s | **0.63 s** |
-| Startup to ready | 3.1–3.3 s | **1.1 s** |
-
-- **On Apple Silicon, whisper.cpp is about 15% faster on the CPU**, the reverse of the Intel
-  PC. faster-whisper's lead there comes from Intel's oneDNN int8 kernels, which it doesn't
-  have on ARM.
-- **Accuracy in this run:** with beam 5, faster-whisper misheard two words ("Pushed to
-  talk", "a sentence are two"), while whisper.cpp only added a comma. With greedy decoding,
-  both wrote "Pushed to talk". It's one synthetic clip, so treat it as a hint.
-- **Metal isn't measurable on the runner:** 89 s for 12 s of audio, because the VM's GPU is
-  emulated. On a real Mac, Metal is where the biggest gain is expected, since faster-whisper
-  can't use the Mac GPU at all (#37).
+  shipped Vulkan build would need to show which GPU it's using.
 
 ### Building the GPU versions on Windows
 
