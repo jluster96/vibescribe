@@ -724,6 +724,7 @@ class SettingsDialog:
             app.settings.use_gpu
             and not downloading
             and getattr(engine, "gpu_error", None) == local_whisper.NO_LIBRARIES
+            and cuda_libs.nvidia_driver()  # no point downloading them without a GPU
         )
         downloaded = downloads.installed(cuda_libs.PACK)
         px = self.px
