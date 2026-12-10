@@ -100,7 +100,8 @@ to transcribe the WAV, and app size. For the Python app's size, build it first w
 files are f16. A quantized file is the closer match.
 
 The **Rust prototype** workflow builds the binary on Windows and macOS for every PR that changes
-this folder, and reports its size in the run summary.
+this folder and reports its size in the run summary. It also runs this comparison on a macOS
+runner's CPU.
 
 ## What #19 asked
 
@@ -111,7 +112,9 @@ this folder, and reports its size in the run summary.
 - [x] **VAD**: built into whisper.cpp (Silero, `enable_vad` + `set_vad_model_path`). It needs a
       separate small model file, about 1 MB.
 - [x] **Binary size**, **startup time** and **CPU transcription speed**: see Results.
-- [ ] **Metal on an Apple Silicon Mac**: not measured yet.
+- [x] **macOS CPU speed**: see Results (macOS).
+- [ ] **Metal on an Apple Silicon Mac**: not measured yet. It needs a real Mac, because the CI
+      runner's GPU is emulated.
 - [ ] **Effort to reach feature parity**: not estimated yet.
 
 ## Results
@@ -168,6 +171,28 @@ model.
   silently ran on the Intel iGPU. The numbers above set `VK_DRIVER_FILES` to the driver's
   `nv-vk64.json` to work around it, and reinstalling the driver should fix it properly. A
   shipped Vulkan build would need to show which GPU it's using, since this failure is silent.
+
+### macOS (CI runner)
+
+The workflow's `bench-macos` job runs `compare.py` on GitHub's Apple Silicon runner: an
+**M1 virtual machine with 3 cores**. It uses the same sentence spoken by macOS `say` (12.1 s),
+`base`, whisper.cpp's q8_0 model and 3 threads each. Results are in the run summary.
+
+| CPU | faster-whisper (int8) | whisper.cpp (q8_0) |
+|---|---|---|
+| Transcription, beam 5 | 0.98 s | **0.85 s** |
+| Transcription, greedy | 0.75 s | **0.63 s** |
+| Startup to ready | 3.1–3.3 s | **1.1 s** |
+
+- **On Apple Silicon, whisper.cpp is about 15% faster on the CPU**, the reverse of the Intel
+  PC. faster-whisper's lead there comes from Intel's oneDNN int8 kernels, which it doesn't
+  have on ARM.
+- **Accuracy in this run:** with beam 5, faster-whisper misheard two words ("Pushed to
+  talk", "a sentence are two"), while whisper.cpp only added a comma. With greedy decoding,
+  both wrote "Pushed to talk". It's one synthetic clip, so treat it as a hint.
+- **Metal isn't measurable on the runner:** 89 s for 12 s of audio, because the VM's GPU is
+  emulated. On a real Mac, Metal is where the biggest gain is expected, since faster-whisper
+  can't use the Mac GPU at all (#37).
 
 ### Building the GPU versions on Windows
 
