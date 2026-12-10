@@ -72,14 +72,19 @@ GPU memory is the most each model used on that GPU, including what CUDA itself t
 
 Times are for transcription only, after the model has loaded. The RTX 3050 is an entry-level card, so results on other GPUs will differ.
 
-It needs a recent NVIDIA driver and NVIDIA's CUDA 12 libraries (cuBLAS and cuDNN 9), which aren't included with VibeScribe:
+It needs a recent NVIDIA driver and NVIDIA's CUDA 12 cuBLAS library, which isn't included with VibeScribe, to keep the download small. The first time you turn the switch on, VibeScribe offers to download it: a one-time download of about 553 MB from PyPI (771 MB on disk), saved in the `cuda` folder inside the data folder and checked against a fixed hash. Dictation keeps working on the CPU while it downloads, and the GPU is used as soon as it's done. **Remove GPU libraries** under the switch deletes that copy again.
 
-- **From source:** install them with the `cuda` extra: `uv sync --extra cuda`, then `uv run --extra cuda vibescribe`. With pip: `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`.
-- **Downloaded app:** install the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads) and [cuDNN 9 for CUDA 12](https://developer.nvidia.com/cudnn-downloads), and make sure their `bin` folders are on `PATH`.
+Nothing is downloaded if VibeScribe finds cuBLAS already on the computer. It looks in this order:
+
+1. a copy it downloaded before;
+2. NVIDIA's pip packages, when running from source: `uv sync --extra cuda`, then `uv run --extra cuda vibescribe` (with pip: `pip install nvidia-cublas-cu12`);
+3. the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads), on `PATH` or under `CUDA_PATH`.
+
+cuDNN isn't needed: CTranslate2 doesn't use it for Whisper.
 
 RTX cards run the model in float16. Older cards that can't, such as the GTX 10-series, run it in int8 (or float32 on the oldest), which is still faster than the CPU; Settings shows which under the switch, for example **Running on the GPU (int8_float32)**.
 
-If the GPU can't be used, VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Macs don't have this setting: the speech library has no GPU support on macOS.
+If the GPU can't be used (no NVIDIA GPU, a failed download, an old driver), VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Macs don't have this setting: the speech library has no GPU support on macOS.
 
 ### macOS
 
@@ -163,7 +168,7 @@ Settings (⚙) has a section for each group of settings, listed on the left. Eve
 | | Custom words | Names and terms Whisper should spell correctly |
 | Model (local) | Model | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower. The list shows each model's download size, how much graphics memory it needs on the GPU, and whether it's on this computer |
 | | Delete (🗑) | Deletes a downloaded model to free disk space. The model in use can't be deleted: pick another one first. A deleted model downloads again if you pick it later |
-| | Use NVIDIA GPU (Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. See [GPU acceleration](#gpu-acceleration-nvidia) |
+| | Use NVIDIA GPU (Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. The first time, offers to download NVIDIA's GPU libraries (553 MB); **Remove GPU libraries** deletes them. See [GPU acceleration](#gpu-acceleration-nvidia) |
 | Model (cloud) | Provider, URL, model, key | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
 Settings, transcription history (`history.jsonl`), logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
@@ -175,6 +180,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 - **Local engine (default):** audio is recorded into memory and transcribed on your computer. Nothing is sent anywhere, and recordings are never written to disk.
 - **History:** the text of each transcription and call transcript (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
 - **Models:** each model is downloaded once from Hugging Face the first time you select it (the speaker model, the first time you record a call) and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
+- **GPU libraries (Windows):** downloaded from PyPI only if you turn on **Use NVIDIA GPU** and agree to the download, and saved to the `cuda` folder inside the data folder.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
 ## How it works

@@ -25,7 +25,7 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, chunker, engines, levels, live_typing
+from vibescribe import audio, calls, chunker, cuda_libs, downloads, engines, levels, live_typing
 from vibescribe import settings as settings_store
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
@@ -111,6 +111,12 @@ class MainWindow:
         self.settings_section = "general"  # where Settings opens, this session
         self._capture: HotkeyCapture | None = None
         self._settings_dialog = None
+        # NVIDIA's GPU libraries: how much is downloaded while that's going on
+        # (0 to 1), and why the GPU isn't on when it was asked for (no GPU, a
+        # failed download). Both are shown under the GPU switch in Settings.
+        self.gpu_download: float | None = None
+        self.gpu_note: str | None = None
+        self._gpu_cancel: threading.Event | None = None
         self._tray = None
         self._closing = False
         self._next_job = 0
@@ -162,6 +168,11 @@ class MainWindow:
         self.transcriber = Transcriber(
             on_status=lambda t: self.post(lambda: self._on_engine_status(t))
         )
+        if sys.platform == "win32":
+            try:
+                downloads.tidy(cuda_libs.PACK)  # a removal or download an earlier run left
+            except Exception:
+                log.warning("Couldn't tidy the GPU libraries folder", exc_info=True)
         self._engines = engines.EngineCache()
         # The engine new recordings use; a new one when its settings change.
         self.engine = self._engines.get(settings)
@@ -1275,6 +1286,83 @@ class MainWindow:
         if new.save_history != old.save_history:
             self.history.set_persist(new.save_history)
 
+    # --- NVIDIA GPU libraries ----------------------------------------------
+
+    def download_gpu_libraries(self) -> None:
+        """Download NVIDIA's GPU libraries, then turn the GPU on.
+
+        Runs on a thread of its own rather than the transcriber's worker: it
+        takes minutes, and dictation keeps working on the CPU meanwhile.
+        """
+        if self._gpu_cancel is not None:
+            return
+        cancel = self._gpu_cancel = threading.Event()
+        self.gpu_note = None
+        self.gpu_download = 0.0
+        shown = [-1]
+
+        def progress(done: int, total: int) -> None:
+            percent = int(100 * done / total) if total else 0
+            if percent != shown[0]:
+                shown[0] = percent
+                self.post(lambda: self._on_gpu_download_progress(percent))
+
+        def run() -> None:
+            error: downloads.DownloadError | None = None
+            try:
+                downloads.download(cuda_libs.PACK, progress, cancel)
+            except downloads.DownloadError as exc:
+                error = exc
+            except Exception as exc:
+                log.exception("GPU libraries download failed")
+                error = downloads.DownloadError(f"Couldn't download the GPU libraries: {exc}")
+            self.post(lambda: self._on_gpu_download_done(error, cancel))
+
+        threading.Thread(target=run, name="gpu-download", daemon=True).start()
+        self._on_engine_status("Downloading GPU libraries… 0%")
+
+    def cancel_gpu_download(self) -> None:
+        if self._gpu_cancel is not None:
+            self._gpu_cancel.set()
+
+    def _on_gpu_download_progress(self, percent: int) -> None:
+        if self._gpu_cancel is None or self._gpu_cancel.is_set():
+            return
+        self.gpu_download = percent / 100
+        self._on_engine_status(f"Downloading GPU libraries… {percent}%")
+
+    def _on_gpu_download_done(
+        self, error: downloads.DownloadError | None, cancel: threading.Event
+    ) -> None:
+        self._gpu_cancel = None
+        self.gpu_download = None
+        if self._closing:
+            return
+        if error is None and not cancel.is_set():
+            if self.settings.use_gpu:
+                # On already, but the CPU was used for want of the libraries.
+                self._engines.clear()
+                self.engine = self._engines.get(self.settings)
+                self.transcriber.use(self.engine)
+            else:
+                self.update_settings(use_gpu=True)  # loads the model on the GPU
+            return
+        if error is not None and not isinstance(error, downloads.DownloadCancelled):
+            log.warning("GPU libraries not downloaded: %s", error)
+            self.gpu_note = f"Running on the CPU. {error}"
+        self._on_engine_status("Ready" if self.engine.loaded else "Loading…")
+
+    def remove_gpu_libraries(self) -> None:
+        """Switch to the CPU and delete the downloaded GPU libraries (not pip's or the system's)."""
+        self.cancel_gpu_download()
+        self.update_settings(use_gpu=False)
+        removed = downloads.remove(cuda_libs.PACK)
+        self.gpu_note = (
+            None
+            if removed
+            else "Running on the CPU. The GPU libraries are deleted when VibeScribe next starts."
+        )
+
     def _on_overlay_moved(self, position: tuple[int, int] | None) -> None:
         x, y = position if position is not None else (None, None)
         self.update_settings(overlay_x=x, overlay_y=y)
@@ -1386,6 +1474,7 @@ class MainWindow:
                     recorder.stop()
                 except Exception:
                     log.exception("Error stopping recorder")
+        self.cancel_gpu_download()
         for step in (self.hotkeys.stop, self._player.stop, self.transcriber.shutdown):
             try:
                 step()

@@ -88,3 +88,7 @@ class EngineCache:
             return kept
         self._engines[kind.id] = engine
         return engine
+
+    def clear(self) -> None:
+        """Forget the engines made, so the next ``get`` makes (and loads) a new one."""
+        self._engines.clear()

@@ -5,14 +5,12 @@ from __future__ import annotations
 import functools
 import importlib.util
 import logging
-import os
 import sys
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from vibescribe import calls
+from vibescribe import calls, cuda_libs
 from vibescribe.engines.base import Engine, EngineError, StatusCallback
 from vibescribe.model_files import model_roots, models_dir
 
@@ -80,7 +78,10 @@ class FasterWhisperEngine(Engine):
         try:
             if self.device == "cuda":
                 try:
-                    add_cuda_dll_dirs()
+                    found = cuda_libs.find()
+                    if found is None:
+                        raise MissingLibraries()
+                    cuda_libs.use(found)
                     compute = gpu_compute_type()
                     log.info("Loading %s on the GPU with compute type %s", name, compute)
                     self._model = self._open(name, ("cuda", compute), on_status)
@@ -89,7 +90,12 @@ class FasterWhisperEngine(Engine):
                     return
                 except Exception as exc:
                     self.gpu_error = gpu_error_message(exc)
-                    log.warning("GPU unavailable, using the CPU (%s). See %s", exc, GPU_HELP_URL)
+                    if isinstance(exc, MissingLibraries):
+                        log.info("GPU libraries not found, using the CPU")
+                    else:
+                        log.warning(
+                            "GPU unavailable, using the CPU (%s). See %s", exc, GPU_HELP_URL
+                        )
                     on_status("GPU not available, loading on the CPU…")
             self._model = self._open(name, _CPU, on_status)
             self.active_device = "CPU"
@@ -163,6 +169,15 @@ class FasterWhisperEngine(Engine):
 
 # --- NVIDIA GPU ---------------------------------------------------------------
 
+NO_LIBRARIES = "NVIDIA's GPU libraries aren't on this computer."
+
+
+class MissingLibraries(RuntimeError):
+    """cuBLAS wasn't found anywhere (see ``cuda_libs.find``)."""
+
+    def __init__(self) -> None:
+        super().__init__(NO_LIBRARIES)
+
 
 def gpu_supported() -> bool:
     """Whether this platform can run faster-whisper on a GPU at all (not macOS)."""
@@ -205,40 +220,15 @@ def gpu_compute_type() -> str:
 
 def gpu_error_message(exc: Exception) -> str:
     """Why the GPU couldn't be used, in words for Settings."""
+    if isinstance(exc, MissingLibraries):
+        return NO_LIBRARIES
     text = str(exc)
     lowered = text.lower()
     if any(lib in lowered for lib in ("cublas", "cudnn", "cudart", ".dll", ".so")):
-        return "The NVIDIA CUDA libraries (cuBLAS, cuDNN) weren't found."
+        return f"NVIDIA's GPU libraries couldn't be loaded: {text}"
     if "no cuda" in lowered or "cuda driver" in lowered or not cuda_devices():
         return "No NVIDIA GPU was found."
     return f"The GPU couldn't be used: {text}"
-
-
-# Handles from os.add_dll_directory, kept for as long as the app runs: closing
-# one takes its folder off the search path again.
-_dll_dirs: list = []
-
-
-@functools.cache
-def add_cuda_dll_dirs() -> list[Path]:
-    """Let Windows find cuBLAS and cuDNN installed with pip (``vibescribe[cuda]``).
-
-    NVIDIA's wheels put their DLLs in ``site-packages/nvidia/<library>/bin``,
-    which isn't searched. A system-wide CUDA install on PATH works without this.
-    """
-    if sys.platform != "win32":
-        return []
-    found = []
-    for entry in sys.path:
-        base = Path(entry) / "nvidia"
-        if base.is_dir():
-            found += [d for d in sorted(base.glob("*/bin")) if d.is_dir()]
-    for folder in found:
-        _dll_dirs.append(os.add_dll_directory(str(folder)))
-        os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"
-    if found:
-        log.info("CUDA libraries from: %s", ", ".join(map(str, found)))
-    return found
 
 
 def device_status(engine: Engine) -> str:
@@ -250,5 +240,5 @@ def device_status(engine: Engine) -> str:
     if engine.active_device == "GPU":
         return f"Running on the GPU ({engine.compute_type})."
     if engine.gpu_error:
-        return f"Running on the CPU. {engine.gpu_error} See the README for GPU setup."
+        return f"Running on the CPU. {engine.gpu_error}"
     return "Running on the CPU."

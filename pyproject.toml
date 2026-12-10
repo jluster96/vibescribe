@@ -30,11 +30,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# NVIDIA's CUDA libraries for the "Use NVIDIA GPU" setting (Windows). Not
-# needed if CUDA 12 and cuDNN 9 are already installed system-wide.
+# NVIDIA's cuBLAS for the "Use NVIDIA GPU" setting (Windows), the same
+# version the app downloads (vibescribe/cuda_libs.py). CTranslate2 doesn't need
+# cuDNN for Whisper. Not needed if the CUDA 12 Toolkit is installed system-wide.
 cuda = [
-    "nvidia-cublas-cu12>=12 ; sys_platform == 'win32'",
-    "nvidia-cudnn-cu12>=9,<10 ; sys_platform == 'win32'",
+    "nvidia-cublas-cu12==12.9.2.10 ; sys_platform == 'win32'",
 ]
 
 [project.urls]
