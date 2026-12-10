@@ -233,11 +233,32 @@ def remove(pack: Pack) -> bool:
     if not pack.root.exists():
         return True
     (pack.root / REMOVE_MARKER).touch()
-    shutil.rmtree(pack.root, ignore_errors=True)
-    if pack.root.exists():
-        log.info("%s are in use; they'll be deleted at the next start", pack.label)
+    if _clear(pack.root):
+        return True
+    log.info("%s are in use; they'll be deleted at the next start", pack.label)
+    return False
+
+
+def _clear(root: Path) -> bool:
+    """Delete ``root``, keeping its removal marker for as long as anything else is left.
+
+    Whether it's all gone. The marker is never deleted with files that
+    couldn't be, which would make a removed copy look usable again.
+    """
+    for entry in root.iterdir():
+        if entry.name == REMOVE_MARKER:
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+        except OSError:
+            pass
+    if any(entry.name != REMOVE_MARKER for entry in root.iterdir()):
         return False
-    return True
+    shutil.rmtree(root, ignore_errors=True)
+    return not root.exists()
 
 
 def tidy(pack: Pack) -> None:
@@ -249,7 +270,7 @@ def tidy(pack: Pack) -> None:
     if not root.is_dir():
         return
     if (root / REMOVE_MARKER).exists():
-        shutil.rmtree(root, ignore_errors=True)
+        _clear(root)
         return
     for entry in root.iterdir():
         if entry.is_dir() and entry.name != pack.version:

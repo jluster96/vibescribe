@@ -5,6 +5,7 @@ import io
 import threading
 import urllib.error
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -203,9 +204,22 @@ def test_remove_while_in_use_hides_it_until_the_next_start(tmp_path, monkeypatch
     pack = pack_for(tmp_path, wheel)
     server = Server({wheel.url: GOOD})
     downloads.download(pack, None, None, server)
-    # Windows can't delete a DLL that's loaded.
-    monkeypatch.setattr(downloads.shutil, "rmtree", lambda path, ignore_errors=False: None)
+    # Windows can't delete a DLL that's loaded: rmtree deletes everything else.
+    rmtree = downloads.shutil.rmtree
+
+    def rmtree_with_locked_dlls(path, ignore_errors=False):
+        for file in sorted(Path(path).rglob("*"), reverse=True):
+            if file.is_file() and file.name not in REQUIRED:
+                file.unlink()
+            elif file.is_dir() and not any(file.iterdir()):
+                file.rmdir()
+        if not any(Path(path).iterdir()):
+            Path(path).rmdir()
+
+    monkeypatch.setattr(downloads.shutil, "rmtree", rmtree_with_locked_dlls)
     assert downloads.remove(pack) is False
+    assert downloads.installed(pack) is None
+    downloads.tidy(pack)  # as at a start while they're still locked somehow
     assert downloads.installed(pack) is None
     # Turned on again in the same run: the copy is still whole, so it's used as it is.
     assert downloads.download(pack, None, None, server) == pack.folder
@@ -213,7 +227,8 @@ def test_remove_while_in_use_hides_it_until_the_next_start(tmp_path, monkeypatch
     assert len(server.requests) == 1
     # Removed again, and at the next start the files can be deleted.
     assert downloads.remove(pack) is False
-    monkeypatch.undo()
+    assert downloads.installed(pack) is None
+    monkeypatch.setattr(downloads.shutil, "rmtree", rmtree)
     downloads.tidy(pack)
     assert not pack.root.exists()
 
