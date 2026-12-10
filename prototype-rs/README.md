@@ -135,6 +135,55 @@ The audio is 14.9 s of Windows text-to-speech, and both engines transcribed it w
 - **Speed:** on the CPU, faster-whisper (CTranslate2) is about **1.5× faster** than whisper.cpp,
   even with the 8-bit model. A rewrite doesn't make Windows CPU transcription faster.
 
+### Why faster-whisper is faster on the CPU
+
+The cause isn't beam search. With greedy decoding (`--beam 1`) the gap is about the same
+(0.56 s against 0.95 s) as with beam 5 (1.49 s against 2.29 s). CTranslate2 runs Whisper's
+matrix multiplies as int8 through Intel's oneDNN and fuses the model's layers into optimized
+kernels. ggml's generic CPU kernels are slower at the same work on an Intel chip. More threads
+don't help: past the 6 performance cores of the i9-13900H, extra threads land on the slower
+efficiency cores.
+
+### GPU (RTX 3050 Laptop, 4 GB, driver 555.99)
+
+Same clip, `base`. faster-whisper uses CUDA float16, as the app does; whisper.cpp uses the q8_0
+model.
+
+| | faster-whisper, CUDA | whisper.cpp, CUDA 12.5 | whisper.cpp, Vulkan |
+|---|---|---|---|
+| Transcription, beam 5 (the app) | **0.35–0.57 s** | 0.53 s | 1.42 s |
+| Transcription, greedy | 0.26–0.28 s | 0.33 s | 0.56 s |
+| Startup to ready | 3.6–4.2 s | **0.8 s** | 1.5–3.0 s |
+| Binary | (Python app) | 112 MB | 55 MB |
+| GPU libraries the user needs | cuBLAS + cuDNN, ~1.3 GB download (#36) | cuBLAS + cudart, ~550 MB | none: `vulkan-1.dll` comes with the driver |
+
+- **CUDA** almost matches faster-whisper (1.2–1.5× slower) and starts 4× sooner, but it doesn't
+  remove #36's problem. It still needs NVIDIA's cuBLAS (`cublasLt64_12.dll` alone is 456 MB),
+  and it runs only on NVIDIA cards.
+- **Vulkan** needs nothing beyond the graphics driver and works on NVIDIA, AMD and Intel GPUs.
+  With beam 5 it's slow, though: whisper.cpp runs each beam as a separate decode, and on the GPU
+  that overhead is larger than the math. Greedy decoding on Vulkan (0.56 s) is close to CUDA.
+- **Vulkan didn't see the RTX at first.** This PC's NVIDIA driver hadn't registered its Vulkan
+  driver (`VulkanDriverName` empty in the display adapter's registry key), so whisper.cpp
+  silently ran on the Intel iGPU. The numbers above set `VK_DRIVER_FILES` to the driver's
+  `nv-vk64.json` to work around it, and reinstalling the driver should fix it properly. A
+  shipped Vulkan build would need to show which GPU it's using, since this failure is silent.
+
+### Building the GPU versions on Windows
+
+- **Vulkan:** install the Vulkan SDK (`winget install KhronosGroup.VulkanSDK`), then
+  `cargo build --release --features vulkan --target-dir C:\v`. The short target folder is
+  needed: the Vulkan backend builds a shader generator so deep inside `target\` that MSBuild
+  hits Windows' 260-character path limit. `subst` doesn't help, because MSBuild resolves it back
+  to the long path. Enabling long paths in Windows might.
+- **CUDA:** install a CUDA Toolkit your driver supports. `nvidia-smi` shows the newest CUDA
+  version (12.5 for driver 555, `winget install Nvidia.CUDA --version 12.5`). In a terminal
+  opened after the install (so `CUDA_PATH_V12_5` is set), run
+  `cargo build --release --features cuda --target-dir C:\v\cu`. It takes about 13 minutes. To
+  run it, put `%CUDA_PATH%\bin` on `PATH` for the cuBLAS DLLs.
+- Run `bench/compare.py --gpu --exe <path to the GPU build>` to compare it with
+  faster-whisper on CUDA.
+
 ## Notes from building it
 
 - **macOS:** `rdev::listen` has to run on the main thread, or it crashes on recent macOS. The

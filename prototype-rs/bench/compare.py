@@ -61,8 +61,14 @@ def read_wav(path):
         audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
     return audio.astype(np.float32)
 
-name, wav, threads, runs = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=threads)
+name, wav, device = sys.argv[1], sys.argv[2], sys.argv[5]
+threads, runs, beam = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[6])
+if device == "cuda":
+    from vibescribe.engines.local_whisper import add_cuda_dll_dirs
+    add_cuda_dll_dirs()
+# The app's compute types: int8 on the CPU, float16 on the GPU.
+compute = "float16" if device == "cuda" else "int8"
+model = WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads)
 t_load = time.perf_counter()
 list(model.transcribe(np.zeros(8000, dtype=np.float32), language="en")[0])
 t_ready = time.perf_counter()
@@ -74,7 +80,7 @@ if wav:
         t = time.perf_counter()
         segments, _ = model.transcribe(
             audio, language="en", vad_filter=True,
-            condition_on_previous_text=False, beam_size=5,
+            condition_on_previous_text=False, beam_size=beam,
         )
         text = "".join(s.text for s in segments).strip()
         times.append(time.perf_counter() - t)
@@ -116,29 +122,43 @@ def main() -> None:
     parser.add_argument(
         "--ggml", help="whisper.cpp model file name, e.g. ggml-base-q8_0.bin (default: f16)"
     )
+    parser.add_argument(
+        "--exe", type=Path, default=EXE, help="the vibescribe-rs binary, e.g. a GPU build"
+    )
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--beam", type=int, default=5, help="beam size, 1 = greedy (default: 5)")
+    parser.add_argument(
+        "--gpu", action="store_true", help="faster-whisper on CUDA; the Rust build's GPU backend"
+    )
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--startups", type=int, default=3, help="startup measurements each")
     args = parser.parse_args()
 
-    if not EXE.exists():
-        sys.exit(f"{EXE} not found: build it with `cargo build --release` in prototype-rs/")
+    exe = args.exe
+    if not exe.exists():
+        sys.exit(f"{exe} not found: build it with `cargo build --release` in prototype-rs/")
     ggml_name = args.ggml or f"ggml-{GGML_NAMES.get(args.model, args.model)}.bin"
-    print(f"Models: faster-whisper {args.model} (int8), whisper.cpp {ggml_name}")
+    device = "cuda" if args.gpu else "cpu"
+    print(f"Models: faster-whisper {args.model} ({device}), whisper.cpp {ggml_name}")
     ggml = download("ggerganov/whisper.cpp", ggml_name)
     vad = download(VAD_REPO, VAD_FILE)
 
-    py = [sys.executable, "-c", PYTHON_CHILD, args.model]
-    rs = [str(EXE), "bench", "--json", "--model", str(ggml), "--vad", str(vad)]
-    rs += ["--threads", str(args.threads), "--runs", str(args.runs)]
+    def py(wav: str, runs: int) -> list[str]:
+        extra = [str(args.threads), str(runs), device, str(args.beam)]
+        return [sys.executable, "-c", PYTHON_CHILD, args.model, wav, *extra]
+
+    rs = [str(exe), "bench", "--json", "--model", str(ggml), "--vad", str(vad)]
+    rs += ["--threads", str(args.threads), "--runs", str(args.runs), "--beam", str(args.beam)]
+    if not args.gpu:
+        rs.append("--cpu")
 
     # Once each first, so downloads and a cold disk cache don't count.
-    timed([*py, "", str(args.threads), "1"])
+    timed(py("", 1))
     timed([*rs, "--ready-only"])
 
-    py_start = [timed([*py, "", str(args.threads), "1"])[0] for _ in range(args.startups)]
+    py_start = [timed(py("", 1))[0] for _ in range(args.startups)]
     rs_start = [timed([*rs, "--ready-only"])[0] for _ in range(args.startups)]
-    _, py_run = timed([*py, args.wav, str(args.threads), str(args.runs)])
+    _, py_run = timed(py(args.wav, args.runs))
     _, rs_run = timed([*rs, args.wav])
 
     audio_s = rs_run["audio_s"]
@@ -150,7 +170,8 @@ def main() -> None:
         return f"{value:.0f} MB" if value is not None else "n/a (build with PyInstaller)"
 
     print()
-    print(f"Audio: {audio_s:.1f} s, {args.threads} threads, median of {args.runs} runs")
+    where = "GPU" if args.gpu else f"CPU, {args.threads} threads"
+    print(f"Audio: {audio_s:.1f} s, {where}, beam {args.beam}, median of {args.runs} runs")
     print()
     print("| | Python (faster-whisper) | Rust (whisper.cpp) |")
     print("|---|---|---|")
@@ -160,7 +181,7 @@ def main() -> None:
     )
     print(f"| Transcription | {py_t:.2f} s | {rs_t:.2f} s |")
     print(f"| Real-time factor | {py_t / audio_s:.3f} | {rs_t / audio_s:.3f} |")
-    print(f"| App size | {mb(py_size)} | {mb(size_mb(EXE))} |")
+    print(f"| App size | {mb(py_size)} | {mb(size_mb(exe))} |")
     print(f"| Model size | (Hugging Face cache) | {mb(size_mb(ggml))} |")
     print()
     print(f"Python: {py_run['text']}")

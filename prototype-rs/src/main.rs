@@ -40,6 +40,7 @@ OPTIONS:
   --prompt <text>     initial prompt (vocabulary)
   --language <code>   language code, or 'auto' (default: en)
   --threads <n>       CPU threads (default: 4)
+  --beam <n>          beam size; 1 decodes greedily (default: 5, as in the app)
   --cpu               don't use the GPU, even if the build has a GPU backend
   --hotkey <key>      right-ctrl, right-alt, right-shift or right-cmd
                       (default: right-alt on macOS, right-ctrl elsewhere)
@@ -55,6 +56,7 @@ struct Options {
     prompt: Option<String>,
     language: String,
     threads: i32,
+    beam: i32,
     cpu: bool,
     hotkey: rdev::Key,
     save_wav: Option<String>,
@@ -72,6 +74,7 @@ impl Default for Options {
             prompt: None,
             language: "en".into(),
             threads: 4,
+            beam: 5,
             cpu: false,
             hotkey: if cfg!(target_os = "macos") {
                 rdev::Key::AltGr
@@ -103,6 +106,7 @@ fn parse_args(argv: &[String]) -> Result<Options> {
             "--prompt" => o.prompt = Some(value(&mut i, "--prompt")?),
             "--language" => o.language = value(&mut i, "--language")?,
             "--threads" => o.threads = value(&mut i, "--threads")?.parse()?,
+            "--beam" => o.beam = value(&mut i, "--beam")?.parse()?,
             "--cpu" => o.cpu = true,
             "--hotkey" => {
                 o.hotkey = match value(&mut i, "--hotkey")?.as_str() {
@@ -167,9 +171,13 @@ impl Engine {
 
     /// The same settings as `FasterWhisperEngine._options` in the Python app.
     fn transcribe(&mut self, audio: &[f32], use_vad: bool) -> Result<String> {
-        let mut p = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
+        let mut p = FullParams::new(if self.options.beam > 1 {
+            SamplingStrategy::BeamSearch {
+                beam_size: self.options.beam,
+                patience: -1.0,
+            }
+        } else {
+            SamplingStrategy::Greedy { best_of: 1 }
         });
         p.set_n_threads(self.options.threads);
         p.set_language(Some(&self.options.language));
