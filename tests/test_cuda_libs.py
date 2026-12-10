@@ -78,9 +78,11 @@ def test_a_removed_copy_is_not_used(places):
     assert cuda_libs.find() is None
 
 
-def test_not_on_macos(places, monkeypatch):
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_only_looked_for_on_windows(places, monkeypatch, platform):
     put(places["pip"])
-    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", platform)
+    assert not cuda_libs.managed()
     assert cuda_libs.find() is None
     assert cuda_libs.nvidia_driver() is False
 

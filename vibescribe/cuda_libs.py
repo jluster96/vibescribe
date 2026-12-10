@@ -62,6 +62,15 @@ class Found:
     folders: tuple[Path, ...]  # the folders holding REQUIRED
 
 
+def managed() -> bool:
+    """Whether VibeScribe finds (and offers to download) the libraries here: on Windows.
+
+    Elsewhere (Linux, from source) CTranslate2 finds CUDA through the system's
+    library path by itself, as it always has.
+    """
+    return sys.platform == "win32"
+
+
 def pip_folders() -> list[Path]:
     """``site-packages/nvidia/<library>/bin``: where NVIDIA's wheels put their DLLs."""
     found = []
@@ -94,7 +103,7 @@ def _holding(folders: list[Path]) -> tuple[Path, ...] | None:
 
 def find() -> Found | None:
     """Where the GPU libraries are, in the order the module docstring gives."""
-    if sys.platform != "win32":
+    if not managed():
         return None
     downloaded = downloads.installed(PACK)
     candidates = (

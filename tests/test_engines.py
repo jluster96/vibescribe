@@ -279,6 +279,15 @@ def test_falls_back_to_the_cpu_without_cuda_libraries(whisper, monkeypatch):
     assert lw.device_status(engine) == f"Running on the CPU. {lw.NO_LIBRARIES}"
 
 
+def test_outside_windows_ctranslate2_finds_cuda_itself(whisper, monkeypatch):
+    monkeypatch.setattr(cuda_libs, "managed", lambda: False)  # Linux
+    monkeypatch.setattr(cuda_libs, "find", lambda: pytest.fail("not looked for"))
+    engine = FasterWhisperEngine("base", device="cuda")
+    engine.load(lambda s: None)
+    assert whisper.made == [("cuda", "float16", True)]
+    assert engine.active_device == "GPU"
+
+
 def test_falls_back_to_the_cpu_when_cuda_libraries_fail_to_load(whisper):
     whisper.fail_on = ("cuda",)
     engine = FasterWhisperEngine("base", device="cuda")

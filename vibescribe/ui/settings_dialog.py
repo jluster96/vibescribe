@@ -876,7 +876,7 @@ class SettingsDialog:
         if not value:
             app.cancel_gpu_download()
             self._update(use_gpu=False)
-        elif cuda_libs.find() is not None:
+        elif not cuda_libs.managed() or cuda_libs.find() is not None:
             self._update(use_gpu=True)
         elif not cuda_libs.nvidia_driver():
             app.gpu_note = "No NVIDIA GPU was found, so VibeScribe runs on the CPU."

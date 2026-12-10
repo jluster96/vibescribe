@@ -78,10 +78,11 @@ class FasterWhisperEngine(Engine):
         try:
             if self.device == "cuda":
                 try:
-                    found = cuda_libs.find()
-                    if found is None:
-                        raise MissingLibraries()
-                    cuda_libs.use(found)
+                    if cuda_libs.managed():
+                        found = cuda_libs.find()
+                        if found is None:
+                            raise MissingLibraries()
+                        cuda_libs.use(found)
                     compute = gpu_compute_type()
                     log.info("Loading %s on the GPU with compute type %s", name, compute)
                     self._model = self._open(name, ("cuda", compute), on_status)
