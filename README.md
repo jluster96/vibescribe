@@ -77,6 +77,8 @@ It needs a recent NVIDIA driver and NVIDIA's CUDA 12 libraries (cuBLAS and cuDNN
 - **From source:** install them with the `cuda` extra: `uv sync --extra cuda`, then `uv run --extra cuda vibescribe`. With pip: `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`.
 - **Downloaded app:** install the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads) and [cuDNN 9 for CUDA 12](https://developer.nvidia.com/cudnn-downloads), and make sure their `bin` folders are on `PATH`.
 
+RTX cards run the model in float16. Older cards that can't, such as the GTX 10-series, run it in int8 (or float32 on the oldest), which is still faster than the CPU; Settings shows which under the switch, for example **Running on the GPU (int8_float32)**.
+
 If the GPU can't be used, VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Macs don't have this setting: the speech library has no GPU support on macOS.
 
 ### macOS

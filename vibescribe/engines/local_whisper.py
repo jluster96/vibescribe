@@ -23,9 +23,12 @@ log = logging.getLogger(__name__)
 
 # Shown when the GPU can't be used, in the log and the Settings dialog.
 GPU_HELP_URL = "https://github.com/jluster96/vibescribe#gpu-acceleration-nvidia"
-# (device, compute type) for each device setting.
+# (device, compute type) on the CPU. On the GPU the compute type depends on
+# the card: see gpu_compute_type.
 _CPU = ("cpu", "int8")
-_GPU = ("cuda", "float16")
+# GPU compute types, fastest first. float16 needs Compute Capability 7.0 or
+# newer (RTX cards); int8 also runs on 6.1 (GTX 10-series); float32 runs on all.
+_GPU_COMPUTE_TYPES = ("float16", "int8_float16", "int8_float32", "int8", "float32")
 
 
 class FasterWhisperEngine(Engine):
@@ -39,6 +42,8 @@ class FasterWhisperEngine(Engine):
         self.device = device  # what was asked for: "cpu" or "cuda"
         # What the model runs on once loaded: "CPU" or "GPU".
         self.active_device: str | None = None
+        # The compute type it was loaded with, such as "int8" or "float16".
+        self.compute_type: str | None = None
         # Why the GPU was asked for but not used, for Settings.
         self.gpu_error: str | None = None
         self._model = None
@@ -75,8 +80,12 @@ class FasterWhisperEngine(Engine):
         try:
             if self.device == "cuda":
                 try:
-                    self._model = self._open(name, _GPU, on_status)
+                    add_cuda_dll_dirs()
+                    compute = gpu_compute_type()
+                    log.info("Loading %s on the GPU with compute type %s", name, compute)
+                    self._model = self._open(name, ("cuda", compute), on_status)
                     self.active_device = "GPU"
+                    self.compute_type = compute
                     return
                 except Exception as exc:
                     self.gpu_error = gpu_error_message(exc)
@@ -84,6 +93,7 @@ class FasterWhisperEngine(Engine):
                     on_status("GPU not available, loading on the CPU…")
             self._model = self._open(name, _CPU, on_status)
             self.active_device = "CPU"
+            self.compute_type = _CPU[1]
         except Exception as exc:
             log.exception("Failed to load model %s", name)
             raise EngineError(
@@ -94,8 +104,6 @@ class FasterWhisperEngine(Engine):
     @staticmethod
     def _open(name: str, device: tuple[str, str], on_status: StatusCallback):  # noqa: ANN205
         """The model, from a local copy if there is one, warmed up."""
-        if device[0] == "cuda":
-            add_cuda_dll_dirs()
         # Imported here: it pulls in CTranslate2, which takes a moment, and
         # the window should appear immediately.
         from faster_whisper import WhisperModel
@@ -175,6 +183,26 @@ def cuda_devices() -> int:
         return 0
 
 
+def gpu_compute_type() -> str:
+    """The fastest compute type the GPU supports, keeping float16 first.
+
+    CTranslate2 raises an error for a compute type the card can't run (float16
+    below Compute Capability 7.0), so it's chosen from what the card supports.
+    If that can't be read, float16 is tried and its error explains why.
+    """
+    try:
+        import ctranslate2
+
+        supported = ctranslate2.get_supported_compute_types("cuda")
+    except Exception:
+        log.debug("Couldn't read the GPU's compute types", exc_info=True)
+        return _GPU_COMPUTE_TYPES[0]
+    for compute in _GPU_COMPUTE_TYPES:
+        if compute in supported:
+            return compute
+    return _GPU_COMPUTE_TYPES[0]
+
+
 def gpu_error_message(exc: Exception) -> str:
     """Why the GPU couldn't be used, in words for Settings."""
     text = str(exc)
@@ -220,7 +248,7 @@ def device_status(engine: Engine) -> str:
     if engine.active_device is None:
         return "" if engine.load_error else "Loading…"
     if engine.active_device == "GPU":
-        return "Running on the GPU."
+        return f"Running on the GPU ({engine.compute_type})."
     if engine.gpu_error:
         return f"Running on the CPU. {engine.gpu_error} See the README for GPU setup."
     return "Running on the CPU."

@@ -199,7 +199,26 @@ def whisper(monkeypatch, tmp_path):
     monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisperModel)
     monkeypatch.setattr(lw, "model_roots", lambda: [tmp_path])
     monkeypatch.setattr(lw, "add_cuda_dll_dirs", lambda: [])
+    gpu_types(monkeypatch, RTX)
     return FakeWhisperModel
+
+
+# What ctranslate2.get_supported_compute_types("cuda") returns on each kind of card.
+RTX = {"float32", "int8_float32", "int8", "int8_bfloat16", "int8_float16", "float16", "bfloat16"}
+PASCAL_6_1 = {"float32", "int8_float32", "int8"}  # GTX 10-series
+PASCAL_6_0 = {"float32"}  # Tesla P100
+
+
+def gpu_types(monkeypatch, supported):
+    import ctranslate2
+
+    def get_supported_compute_types(device):
+        assert device == "cuda"
+        if isinstance(supported, Exception):
+            raise supported
+        return supported
+
+    monkeypatch.setattr(ctranslate2, "get_supported_compute_types", get_supported_compute_types)
 
 
 def test_loads_on_the_cpu_by_default(whisper):
@@ -216,8 +235,34 @@ def test_loads_on_the_gpu(whisper):
     engine.load(lambda s: None)
     assert whisper.made == [("cuda", "float16", True)]
     assert engine.active_device == "GPU"
+    assert engine.compute_type == "float16"
     assert engine.describe() == "base model (GPU)"
-    assert lw.device_status(engine) == "Running on the GPU."
+    assert lw.device_status(engine) == "Running on the GPU (float16)."
+
+
+@pytest.mark.parametrize(
+    ("supported", "chosen"),
+    [
+        (RTX, "float16"),
+        (PASCAL_6_1, "int8_float32"),
+        (PASCAL_6_0, "float32"),
+        # Can't tell: try float16, whose error then explains what's wrong.
+        (set(), "float16"),
+        (RuntimeError("CUDA driver version is insufficient"), "float16"),
+    ],
+)
+def test_gpu_compute_type_fits_the_card(monkeypatch, supported, chosen):
+    gpu_types(monkeypatch, supported)
+    assert lw.gpu_compute_type() == chosen
+
+
+def test_loads_on_an_older_gpu_with_int8(whisper, monkeypatch):
+    gpu_types(monkeypatch, PASCAL_6_1)
+    engine = FasterWhisperEngine("base", device="cuda")
+    engine.load(lambda s: None)
+    assert whisper.made == [("cuda", "int8_float32", True)]
+    assert engine.active_device == "GPU"
+    assert lw.device_status(engine) == "Running on the GPU (int8_float32)."
 
 
 def test_falls_back_to_the_cpu_without_cuda_libraries(whisper):
@@ -227,6 +272,7 @@ def test_falls_back_to_the_cpu_without_cuda_libraries(whisper):
     engine.load(statuses.append)
     assert [m[0] for m in whisper.made] == ["cuda", "cpu"]
     assert engine.active_device == "CPU"
+    assert engine.compute_type == "int8"
     assert "CUDA libraries" in engine.gpu_error
     assert "GPU not available, loading on the CPU…" in statuses
     assert lw.device_status(engine).startswith("Running on the CPU. The NVIDIA CUDA libraries")
