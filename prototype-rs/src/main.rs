@@ -269,7 +269,9 @@ struct Recording {
     _stream: cpal::Stream,
     buffer: Arc<Mutex<Vec<f32>>>,
     rate: u32,
-    started: Instant,
+    /// When the hotkey went down, not when the stream started: opening the
+    /// microphone takes a moment, which counts toward the hold.
+    pressed: Instant,
 }
 
 impl Recording {
@@ -283,7 +285,7 @@ impl Recording {
     }
 }
 
-fn start_recording() -> Result<Recording> {
+fn start_recording(pressed: Instant) -> Result<Recording> {
     let device = cpal::default_host()
         .default_input_device()
         .context("no microphone found")?;
@@ -305,7 +307,7 @@ fn start_recording() -> Result<Recording> {
         _stream: stream,
         buffer,
         rate,
-        started: Instant::now(),
+        pressed,
     })
 }
 
@@ -427,7 +429,7 @@ fn recorder(
     let mut state = Hold::Idle;
     for event in keys {
         state = match (state, event) {
-            (Hold::Idle, KeyEvent::Press(k)) if k == hotkey => match start_recording() {
+            (Hold::Idle, KeyEvent::Press(k)) if k == hotkey => match start_recording(Instant::now()) {
                 Ok(recording) => Hold::Recording(recording),
                 Err(e) => {
                     eprintln!("can't record: {e:#}");
@@ -438,7 +440,7 @@ fn recorder(
             (s @ Hold::Recording(_), KeyEvent::Press(k)) if k == hotkey => s,
             (Hold::Recording(_), KeyEvent::Press(_)) => Hold::Ignoring,
             (Hold::Recording(recording), KeyEvent::Release(k)) if k == hotkey => {
-                let held = recording.started.elapsed();
+                let held = recording.pressed.elapsed();
                 let samples = recording.finish();
                 if held >= HOLD_DELAY {
                     if let Some(path) = &save_wav {
