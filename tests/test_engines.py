@@ -199,6 +199,7 @@ def whisper(monkeypatch, tmp_path):
     monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisperModel)
     monkeypatch.setattr(lw, "model_roots", lambda: [tmp_path])
     found = cuda_libs.Found(cuda_libs.PIP, (tmp_path,))
+    monkeypatch.setattr(cuda_libs, "managed", lambda: True)  # as on Windows, whatever runs this
     monkeypatch.setattr(cuda_libs, "find", lambda: found)
     monkeypatch.setattr(cuda_libs, "use", lambda found: None)
     gpu_types(monkeypatch, RTX)
