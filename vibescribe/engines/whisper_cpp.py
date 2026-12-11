@@ -19,7 +19,7 @@ import os
 import re
 import tempfile
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -207,6 +207,66 @@ def words_from_tokens(tokens: Iterable[tuple[float, float, bytes]]) -> tuple[cal
     return tuple(out)
 
 
+SAMPLE_RATE = 16000
+
+
+def speech_chunks(audio: np.ndarray) -> list[dict]:
+    """Where there's speech in ``audio``, as faster-whisper finds it (Silero VAD).
+
+    The same filter, with the same settings, as faster-whisper's
+    ``vad_filter=True``: whisper.cpp then only hears speech, which keeps it
+    from making up text ("Thank you.") in silence. The model ships with
+    faster-whisper, so nothing is downloaded for it.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    options = VadOptions(max_speech_duration_s=30, min_silence_duration_ms=160)
+    audio = np.asarray(audio, dtype=np.float32)  # the model takes float32
+    return get_speech_timestamps(audio, options, sampling_rate=SAMPLE_RATE)
+
+
+def only_speech(audio: np.ndarray, chunks: list[dict]) -> np.ndarray:
+    """The speech in ``audio``, joined, with the silence between left out."""
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate([audio[c["start"] : c["end"]] for c in chunks])
+
+
+def restore_times(segments: list[calls.Segment], chunks: list[dict]) -> list[calls.Segment]:
+    """Times in the speech-only audio back to times in the whole recording.
+
+    As faster-whisper does it: a word's start and end are placed in the same
+    stretch of speech (the one its middle is in), and a segment with words
+    spans them.
+    """
+    from faster_whisper.vad import SpeechTimestampsMap
+
+    ts_map = SpeechTimestampsMap(chunks, SAMPLE_RATE)
+    out = []
+    for segment in segments:
+        if segment.words:
+            words = []
+            for start, end, text in segment.words:
+                chunk = ts_map.get_chunk_index((start + end) / 2)
+                words.append(
+                    (
+                        ts_map.get_original_time(start, chunk),
+                        ts_map.get_original_time(end, chunk),
+                        text,
+                    )
+                )
+            out.append(replace(segment, start=words[0][0], end=words[-1][1], words=tuple(words)))
+        else:
+            out.append(
+                replace(
+                    segment,
+                    start=ts_map.get_original_time(segment.start),
+                    end=ts_map.get_original_time(segment.end, is_end=True),
+                )
+            )
+    return out
+
+
 def _as_bytes(text: str | bytes) -> bytes:
     return text if isinstance(text, bytes) else text.encode("utf-8")
 
@@ -349,8 +409,12 @@ class WhisperCppEngine(FasterWhisperEngine):
 
     def text(self, audio: np.ndarray, prompt: str | None, language: str | None) -> str:
         if self._cpp is not None:
+            chunks = speech_chunks(audio)
+            if not chunks:
+                return ""  # silence: nothing to transcribe
             try:
-                segments = self._cpp.run(audio, prompt, language, word_times=False)
+                speech = only_speech(audio, chunks)
+                segments = self._cpp.run(speech, prompt, language, word_times=False)
                 return "".join(s.text for s in segments).strip()
             except Exception as exc:
                 self._fall_back(exc)
@@ -360,8 +424,13 @@ class WhisperCppEngine(FasterWhisperEngine):
         self, audio: np.ndarray, prompt: str | None, language: str | None
     ) -> list[calls.Segment]:
         if self._cpp is not None:
+            chunks = speech_chunks(audio)
+            if not chunks:
+                return []
             try:
-                return self._cpp.run(audio, prompt, language, word_times=True)
+                speech = only_speech(audio, chunks)
+                segments = self._cpp.run(speech, prompt, language, word_times=True)
+                return restore_times(segments, chunks)
             except Exception as exc:
                 self._fall_back(exc)
         return super().segments(audio, prompt, language)

@@ -92,7 +92,7 @@ On an Apple Silicon Mac, turn on **Settings → Model → Use the GPU (Apple Sil
 
 whisper.cpp isn't included with VibeScribe. The first time you turn the switch on, VibeScribe asks before downloading it: a one-time download of about 4 MB from PyPI ([pywhispercpp](https://pypi.org/project/pywhispercpp/)'s wheel for the app's Python), saved in the `whisper-cpp` folder inside the data folder and checked against a fixed hash. Choose **No** and the switch goes back off, with nothing downloaded. **Remove the Apple Silicon engine** under the switch deletes that copy again.
 
-whisper.cpp uses its own model files, so each model is downloaded once more the first time you use it on the GPU, from [whisper.cpp's model repository](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face, into `models/whisper.cpp`. They're about the same size as the CPU models. Deleting a model in **Settings → Model** deletes both copies.
+whisper.cpp uses its own model files, so each model is downloaded once more the first time you use it on the GPU, from [whisper.cpp's model repository](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face, into `models/whisper.cpp`. They're about the same size as the CPU models. Deleting a model in **Settings → Model** deletes both copies. Silence is filtered out before whisper.cpp hears it, with the same voice detector the CPU uses, so a silent recording gives no text rather than a made-up "Thank you."
 
 When running from source, `uv sync --extra metal` installs pywhispercpp into the environment, and VibeScribe uses that instead, without asking. Run it with `uv run --extra metal vibescribe` (with pip: `pip install pywhispercpp`).
 

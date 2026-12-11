@@ -99,6 +99,8 @@ def mac(monkeypatch, tmp_path):
     monkeypatch.setattr(
         downloads, "download_file", lambda *a, **k: pytest.fail("nothing should download")
     )
+    # All of it is speech, unless a test says otherwise (see the silence tests).
+    monkeypatch.setattr(wc, "speech_chunks", lambda audio: [{"start": 0, "end": len(audio)}])
     put_model(tmp_path, "base")
     return tmp_path
 
@@ -352,3 +354,54 @@ def test_a_gpu_failure_while_transcribing_redoes_it_on_the_cpu(mac, call):
     # The rest stay on the CPU, without trying the GPU again.
     assert engine.text(np.zeros(16000), None, "en") == "on the CPU"
     assert FakeWhisperModel.made == [("base", "cpu")]
+
+
+# --- the silence filter ------------------------------------------------------------
+
+
+def test_silence_isnt_sent_to_whisper_cpp(mac, monkeypatch):
+    monkeypatch.setattr(wc, "speech_chunks", lambda audio: [])
+    engine, _ = loaded()
+    pw = sys.modules["_pywhispercpp"]
+    runs = len(pw.calls)
+    assert engine.text(np.zeros(16000, dtype=np.float32), None, "en") == ""
+    assert engine.segments(np.zeros(16000, dtype=np.float32), None, "en") == []
+    assert len(pw.calls) == runs  # whisper.cpp wasn't run, so it can't make up text
+    assert engine.active_device == "GPU"
+
+
+def test_the_real_filter_finds_no_speech_in_silence():
+    # faster-whisper's Silero model, as shipped; float64 input is fine too.
+    assert wc.speech_chunks(np.zeros(3 * 16000)) == []
+    assert wc.speech_chunks(np.zeros(3 * 16000, dtype=np.float32)) == []
+
+
+def test_only_speech_is_sent_and_times_are_put_back(mac, monkeypatch):
+    # Speech from 1 s to 2 s and from 4 s to 5 s of a 6 s recording.
+    chunks = [{"start": 16000, "end": 32000}, {"start": 64000, "end": 80000}]
+    monkeypatch.setattr(wc, "speech_chunks", lambda audio: chunks)
+    sent = []
+    segments = [
+        (0, 180, b" One two.", [(1, 0, 50, b" One"), (2, 150, 180, b" two.")]),
+    ]
+    monkeypatch.setitem(sys.modules, "_pywhispercpp", fake_native(segments=segments))
+    engine, _ = loaded()
+    pw = sys.modules["_pywhispercpp"]
+    real_full = pw.whisper_full
+
+    def full(ctx, params, audio, n):
+        sent.append(n)
+        return real_full(ctx, params, audio, n)
+
+    pw.whisper_full = full
+    (segment,) = engine.segments(np.zeros(6 * 16000, dtype=np.float32), None, "en")
+    assert sent == [32000]  # 2 s of speech, not 6 s
+    # " One" at 0–0.5 s of speech is 1–1.5 s; " two." at 1.5–1.8 s is 4.5–4.8 s.
+    assert segment.words == ((1.0, 1.5, " One"), (4.5, 4.8, " two."))
+    assert (segment.start, segment.end) == (1.0, 4.8)
+
+
+def test_restore_times_without_words():
+    chunks = [{"start": 16000, "end": 32000}, {"start": 64000, "end": 80000}]
+    (segment,) = wc.restore_times([calls.Segment(0.5, 1.5, " hi")], chunks)
+    assert (segment.start, segment.end) == (1.5, 4.5)
