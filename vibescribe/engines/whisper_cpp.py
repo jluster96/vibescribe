@@ -348,14 +348,35 @@ class WhisperCppEngine(FasterWhisperEngine):
         return sum(p.stat().st_size for p in ggml_files(model))
 
     def text(self, audio: np.ndarray, prompt: str | None, language: str | None) -> str:
-        if self._cpp is None:
-            return super().text(audio, prompt, language)
-        segments = self._cpp.run(audio, prompt, language, word_times=False)
-        return "".join(s.text for s in segments).strip()
+        if self._cpp is not None:
+            try:
+                segments = self._cpp.run(audio, prompt, language, word_times=False)
+                return "".join(s.text for s in segments).strip()
+            except Exception as exc:
+                self._fall_back(exc)
+        return super().text(audio, prompt, language)
 
     def segments(
         self, audio: np.ndarray, prompt: str | None, language: str | None
     ) -> list[calls.Segment]:
-        if self._cpp is None:
-            return super().segments(audio, prompt, language)
-        return self._cpp.run(audio, prompt, language, word_times=True)
+        if self._cpp is not None:
+            try:
+                return self._cpp.run(audio, prompt, language, word_times=True)
+            except Exception as exc:
+                self._fall_back(exc)
+        return super().segments(audio, prompt, language)
+
+    def _fall_back(self, exc: Exception) -> None:
+        """The GPU failed on a recording after loading: move to the CPU for it and the rest.
+
+        Loads faster-whisper on the CPU (downloading the model if it has to),
+        so the recording that failed is transcribed there rather than lost.
+        Raises EngineError if that can't load either.
+        """
+        log.warning("whisper.cpp failed on the GPU; moving to the CPU", exc_info=True)
+        self.gpu_error = gpu_error_message(exc)
+        cpp, self._cpp = self._cpp, None
+        if cpp is not None:
+            cpp.close()
+        self.active_device = None
+        self._load_on_cpu(lambda status: None)

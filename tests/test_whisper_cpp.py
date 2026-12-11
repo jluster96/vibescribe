@@ -328,3 +328,27 @@ def test_every_model_settings_offers_has_a_ggml_file():
 def test_segments_are_calls_segments(mac):
     engine, _ = loaded()
     assert all(isinstance(s, calls.Segment) for s in engine.segments(np.zeros(10), None, "en"))
+
+
+@pytest.mark.parametrize("call", ["text", "segments"])
+def test_a_gpu_failure_while_transcribing_redoes_it_on_the_cpu(mac, call):
+    engine, _ = loaded()
+    pw = sys.modules["_pywhispercpp"]
+
+    def full(*args):
+        raise RuntimeError("ggml_metal: command buffer 0 failed with status 5")
+
+    pw.whisper_full = full
+    result = getattr(engine, call)(np.zeros(16000), None, "en")
+    if call == "text":
+        assert result == "on the CPU"
+    else:
+        assert [s.text for s in result] == [" on the CPU"]
+    assert FakeWhisperModel.made == [("base", "cpu")]
+    assert engine.active_device == "CPU"
+    assert engine.gpu_error.startswith("The GPU couldn't be used: ggml_metal")
+    assert ("free", "ctx") in pw.calls
+    assert lw.device_status(engine).startswith("Running on the CPU. The GPU couldn't be used")
+    # The rest stay on the CPU, without trying the GPU again.
+    assert engine.text(np.zeros(16000), None, "en") == "on the CPU"
+    assert FakeWhisperModel.made == [("base", "cpu")]
