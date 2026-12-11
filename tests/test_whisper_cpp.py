@@ -18,8 +18,13 @@ GPU_LOG = (
     b"whisper_init_with_params_no_state: use gpu    = 1\n"
     b"whisper_backend_init_gpu: found GPU device 0: MTL0 (type: 1, cnt: 1)\n"
     b"whisper_backend_init_gpu: using MTL0 backend\n"
+    b"whisper_init_state: compute buffer (decode) =   97.28 MB\n"
 )
-NO_GPU_LOG = b"whisper_backend_init_gpu: no GPU found\n"
+# whisper.cpp still loads the model, on its own CPU backend.
+NO_GPU_LOG = (
+    b"whisper_backend_init_gpu: no GPU found\n"
+    b"whisper_init_state: compute buffer (decode) =   97.28 MB\n"
+)
 EOT = 50257
 
 
@@ -64,7 +69,15 @@ def fake_native(log=GPU_LOG, segments=None):
     pw.whisper_full_get_segment_text = lambda ctx, i: segments[i][2]
     pw.whisper_full_n_tokens = lambda ctx, i: len(segments[i][3])
     pw.whisper_full_get_token_data = lambda ctx, i, j: Token(*segments[i][3][j][:3])
-    pw.whisper_full_get_token_text = lambda ctx, i, j: segments[i][3][j][3]
+    by_id = {t[0]: t[3] for s in segments for t in s[3]}
+
+    def token_text(ctx, i, j):
+        # Like the real binding: a const char * that pybind11 decodes, so half a
+        # UTF-8 character fails.
+        return segments[i][3][j][3].decode("utf-8")
+
+    pw.whisper_full_get_token_text = token_text
+    pw.whisper_token_to_bytes = lambda ctx, token_id: by_id[token_id]
     pw.whisper_token_eot = lambda ctx: EOT
     pw.whisper_free = lambda ctx: pw.calls.append(("free", ctx))
     return pw
@@ -196,7 +209,7 @@ def test_segments_without_word_times_if_whisper_cpp_wont_give_them(mac):
     def broken(ctx, i, j):
         raise UnicodeDecodeError("utf-8", b"\xe2", 0, 1, "unexpected end of data")
 
-    sys.modules["_pywhispercpp"].whisper_full_get_token_text = broken
+    sys.modules["_pywhispercpp"].whisper_token_to_bytes = broken
     (segment,) = engine.segments(np.zeros(16000), None, "en")
     assert segment.text == " Hello world." and segment.words == ()
 
@@ -407,3 +420,42 @@ def test_restore_times_without_words():
     chunks = [{"start": 16000, "end": 32000}, {"start": 64000, "end": 80000}]
     (segment,) = wc.restore_times([calls.Segment(0.5, 1.5, " hi")], chunks)
     assert (segment.start, segment.end) == (1.5, 4.5)
+
+
+def test_a_character_split_between_tokens_keeps_word_times(mac, monkeypatch):
+    segments = [
+        (
+            0,
+            120,
+            " Un café.".encode(),
+            [(1, 0, 40, b" Un"), (2, 40, 90, b" caf\xc3"), (3, 90, 120, b"\xa9.")],
+        )
+    ]
+    monkeypatch.setitem(sys.modules, "_pywhispercpp", fake_native(segments=segments))
+    engine, _ = loaded()
+    (segment,) = engine.segments(np.zeros(16000, dtype=np.float32), None, "fr")
+    assert segment.words == ((0.0, 0.4, " Un"), (0.4, 1.2, " café."))
+
+
+def test_a_model_whisper_cpp_couldnt_set_up_is_never_used(mac, monkeypatch):
+    # The backend was picked, then allocating a buffer failed: the binding still
+    # returns a context object, holding NULL.
+    failed = (
+        b"whisper_backend_init_gpu: using MTL0 backend\n"
+        b"whisper_init_state: failed to init decoder allocator\n"
+    )
+    pw = fake_native(log=failed)
+    used = []
+    pw.whisper_full = lambda *args: used.append("full")
+    pw.whisper_free = lambda ctx: used.append("free")
+    monkeypatch.setitem(sys.modules, "_pywhispercpp", pw)
+    engine, _ = loaded()
+    assert used == []  # neither run nor freed
+    assert engine.active_device == "CPU"
+    assert engine.gpu_error.startswith("The GPU couldn't be used: whisper.cpp couldn't load")
+
+
+def test_loaded_ok():
+    assert wc.loaded_ok(GPU_LOG.decode())
+    assert not wc.loaded_ok("whisper_init_state: failed to init decoder allocator\n")
+    assert not wc.loaded_ok("")

@@ -148,6 +148,21 @@ def model_path(model: str, on_status: StatusCallback) -> Path:
         raise ModelDownloadFailed(str(exc)) from exc
 
 
+# The last thing whisper.cpp logs when a model has loaded (whisper_init_state).
+# Every failure while loading returns before it.
+_LOADED = "whisper_init_state: compute buffer (decode)"
+
+
+def loaded_ok(whisper_log: str) -> bool:
+    """Whether whisper.cpp says the model loaded, from what it logs while loading it.
+
+    pywhispercpp hands back a context object even when whisper.cpp returned
+    NULL, and Python can't see the pointer inside it; using it would crash
+    the app. So success is read from the log instead.
+    """
+    return _LOADED in whisper_log
+
+
 def gpu_device(whisper_log: str) -> str | None:
     """The GPU whisper.cpp says it's using ("MTL0"), from what it logs while loading a model."""
     if "no GPU found" in whisper_log:
@@ -281,13 +296,16 @@ class _Model:
         params = pw.whisper_context_default_params()
         params.use_gpu = True
         whisper_log = Path(tempfile.gettempdir()) / "vibescribe-whisper-cpp.log"
+        self._ctx = None
         with _stderr_to(whisper_log):
-            self._ctx = pw.whisper_init_from_file_with_params(str(path), params)
+            ctx = pw.whisper_init_from_file_with_params(str(path), params)
         text = whisper_log.read_text(encoding="utf-8", errors="replace")
         whisper_log.unlink(missing_ok=True)
         log.info("whisper.cpp loading %s:\n%s", path.name, text.strip())
-        if self._ctx is None:
-            raise RuntimeError(f"whisper.cpp couldn't load {path.name}")
+        if ctx is None or not loaded_ok(text):
+            # Possibly a NULL context: never pass it to whisper.cpp, not even to free it.
+            raise RuntimeError(f"whisper.cpp couldn't load {path.name} (see the log)")
+        self._ctx = ctx
         self.device = gpu_device(text)
         if self.device is None:
             self.close()
@@ -340,7 +358,9 @@ class _Model:
                 data = pw.whisper_full_get_token_data(ctx, segment, j)
                 if data.id >= eot:  # timestamps and other special tokens
                     continue
-                text = _as_bytes(pw.whisper_full_get_token_text(ctx, segment, j))
+                # As bytes: a character can be split between two tokens, and
+                # whisper_full_get_token_text would fail decoding half of it.
+                text = _as_bytes(pw.whisper_token_to_bytes(ctx, data.id))
                 tokens.append((data.t0 / 100, data.t1 / 100, text))
             return words_from_tokens(tokens)
         except Exception:
