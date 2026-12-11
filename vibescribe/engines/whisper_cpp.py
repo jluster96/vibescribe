@@ -398,6 +398,7 @@ class WhisperCppEngine(FasterWhisperEngine):
         name = self.model
         on_status(f"Loading {name} model on the GPU…")
         self.gpu_error = None
+        cpp: _Model | None = None
         try:
             source = apple_gpu.find()
             if source is None:
@@ -414,6 +415,10 @@ class WhisperCppEngine(FasterWhisperEngine):
             log.info("Loaded %s with whisper.cpp on the GPU (%s)", name, cpp.device)
             return
         except Exception as exc:
+            if cpp is not None:
+                # Loaded but failed its warm-up: free the GPU's memory before the
+                # CPU model needs its own.
+                cpp.close()
             self.gpu_error = gpu_error_message(exc)
             if isinstance(exc, MissingRuntime):
                 log.info("whisper.cpp not found, using faster-whisper on the CPU")

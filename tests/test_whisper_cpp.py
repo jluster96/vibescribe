@@ -287,9 +287,20 @@ def test_a_failure_while_warming_up_falls_back_to_the_cpu(mac, monkeypatch):
     pw = fake_native()
     pw.whisper_full = lambda *args: -6
     monkeypatch.setitem(sys.modules, "_pywhispercpp", pw)
+    order = []
+    pw.whisper_free = lambda ctx: order.append("free GPU model")
+    real_model = FakeWhisperModel.__init__
+
+    def cpu_model(self, *args, **kwargs):
+        order.append("load CPU model")
+        real_model(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeWhisperModel, "__init__", cpu_model)
     engine, _ = loaded()
     assert engine.active_device == "CPU"
     assert engine.gpu_error.startswith("The GPU couldn't be used: whisper.cpp failed")
+    # The GPU's memory is freed before the CPU model loads, not after.
+    assert order == ["free GPU model", "load CPU model"]
 
 
 def test_model_size_is_the_copy_in_use(mac, monkeypatch):
