@@ -16,8 +16,8 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from vibescribe import cloud, cuda_libs, downloads, engines, model_files, startup
-from vibescribe.engines import local_whisper
+from vibescribe import cloud, downloads, engines, gpu_options, model_files, startup
+from vibescribe.engines import local_whisper, whisper_cpp
 from vibescribe.hotkeys import PAUSE_STOP_SECONDS, display_hotkey
 from vibescribe.models import LANGUAGES, MODELS, Model
 from vibescribe.paths import visible_app_data_dir
@@ -53,24 +53,12 @@ def section_ids(speakers: bool) -> list[str]:
     return [s for s, _, _ in SECTIONS if s != "calls" or speakers]
 
 
-def gpu_status(engine_status: str, downloading: float | None, note: str | None) -> str:
+def gpu_status(engine_status: str, downloading: float | None, note: str | None, thing: str) -> str:
     """The line under the GPU switch: the download's progress, why the GPU is off, or
-    what the model runs on."""
+    what the model runs on. ``thing`` is what's downloaded: "NVIDIA's GPU libraries"."""
     if downloading is not None:
-        return f"Downloading NVIDIA's GPU libraries… {round(downloading * 100)}%"
+        return f"Downloading {thing}… {round(downloading * 100)}%"
     return note or engine_status
-
-
-def gpu_download_prompt() -> str:
-    """What's asked before NVIDIA's GPU libraries are downloaded."""
-    download = model_files.format_size(cuda_libs.PACK.download_size)
-    on_disk = model_files.format_size(cuda_libs.INSTALLED_SIZE)
-    return (
-        "Download NVIDIA's GPU libraries?\n\n"
-        "Running on the GPU needs NVIDIA's CUDA libraries: a one-time download of about "
-        f"{download} ({on_disk} on disk). They're saved in VibeScribe's data folder.\n\n"
-        "VibeScribe keeps running on the CPU until the download is done."
-    )
 
 
 def model_hint(settings: Settings, gpu: bool) -> str:
@@ -133,7 +121,7 @@ class _ModelRow:
         size = model_files.format_size(model.download_mb * 1_000_000)
         self.cells = [name, self.desc, tk.Label(self.frame, text=size, **label)]
         self.cells[-1].grid(row=0, column=1, sticky="w")
-        if dialog.gpu:
+        if dialog.gpu_memory:
             self.cells.append(tk.Label(self.frame, text=f"~{model.gpu_gb:g} GB", **label))
             self.cells[-1].grid(row=0, column=2, sticky="w")
 
@@ -187,7 +175,11 @@ class SettingsDialog:
     def __init__(self, app: MainWindow) -> None:
         self.app = app
         self.px = app._px
-        self.gpu = local_whisper.gpu_supported()  # no CUDA on macOS
+        # The GPU switch: NVIDIA's, Apple Silicon's, or none (an Intel Mac).
+        self.gpu_option = app.gpu
+        self.gpu = self.gpu_option is not None
+        # Graphics memory per model, for NVIDIA cards. A Mac's GPU shares the memory.
+        self.gpu_memory = self.gpu_option is gpu_options.NVIDIA
         self.win = tk.Toplevel(app.root)
         # Hidden while it's built, measured and centered, so it appears once, in place.
         self.win.withdraw()
@@ -306,7 +298,7 @@ class SettingsDialog:
         px = self.px
         frame.columnconfigure(0, weight=1)
         frame.columnconfigure(1, minsize=px(84))
-        frame.columnconfigure(2, minsize=px(96) if self.gpu else 0)
+        frame.columnconfigure(2, minsize=px(96) if self.gpu_memory else 0)
         frame.columnconfigure(3, minsize=px(160))
 
     # --- sections ---------------------------------------------------------
@@ -547,7 +539,7 @@ class SettingsDialog:
         header = tk.Frame(border, bg=HEADER_BG, padx=px(14), pady=px(6))
         header.grid(row=0, column=0, sticky="ew")
         self.model_columns(header)
-        titles = ["MODEL", "DOWNLOAD", "GPU MEMORY" if self.gpu else "", "ON THIS COMPUTER"]
+        titles = ["MODEL", "DOWNLOAD", "GPU MEMORY" if self.gpu_memory else "", "ON THIS COMPUTER"]
         for column, title in enumerate(titles):
             tk.Label(
                 header, text=title, bg=HEADER_BG, fg=theme.TEXT_FAINT, font=self.small_font
@@ -558,12 +550,13 @@ class SettingsDialog:
         ]
 
         self.device_info = ttk.Label(f, style="Muted.TLabel", wraplength=self.wrap - px(52))
-        if self.gpu:
+        option = self.gpu_option
+        if option is not None:
             box = tk.Frame(f, bg=theme.PANEL, padx=px(12), pady=px(10))
             box.grid(row=3, column=0, sticky="ew", pady=(px(12), 0))
             self.gpu_switch = ToggleSwitch(
                 box,
-                "Use NVIDIA GPU (much faster with larger models)",
+                option.switch_label,
                 value=self.app.settings.use_gpu or self.app.gpu_download is not None,
                 command=self._on_gpu,
                 font=self.body_font,
@@ -582,10 +575,10 @@ class SettingsDialog:
             buttons = tk.Frame(box, bg=theme.PANEL)
             buttons.grid(row=2, column=0, sticky="w", padx=(px(44), 0))
             self.gpu_download_button = ttk.Button(
-                buttons, text="Download GPU libraries", command=self._on_download_gpu
+                buttons, text=f"Download the {option.short}", command=self._on_download_gpu
             )
             self.gpu_remove_button = ttk.Button(
-                buttons, text="Remove GPU libraries", command=self._on_remove_gpu
+                buttons, text=f"Remove the {option.short}", command=self._on_remove_gpu
             )
 
     def _build_cloud_model(self, f: ttk.Frame) -> None:
@@ -713,24 +706,26 @@ class SettingsDialog:
         """Say what the local model runs on; called again when the engine's status changes."""
         app = self.app
         status = local_whisper.device_status(app.engine)
-        self.device_info.configure(text=gpu_status(status, app.gpu_download, app.gpu_note))
+        thing = self.gpu_option.thing if self.gpu_option else ""
+        self.device_info.configure(text=gpu_status(status, app.gpu_download, app.gpu_note, thing))
         if self.gpu:
             self._refresh_gpu_buttons()
         self._refresh_models()
 
     def _refresh_gpu_buttons(self) -> None:
         app = self.app
+        option = self.gpu_option
         downloading = app.gpu_download is not None
         self.gpu_switch.set_value(app.settings.use_gpu or downloading)
-        # On, but on the CPU for want of the libraries (removed, or a new version).
+        # On, but on the CPU for want of the download (removed, or a new version).
         engine = app.engine
         missing = (
             app.settings.use_gpu
             and not downloading
-            and getattr(engine, "gpu_error", None) == local_whisper.NO_LIBRARIES
-            and cuda_libs.nvidia_driver()  # no point downloading them without a GPU
+            and getattr(engine, "gpu_error", None) == option.missing_error
+            and option.hardware()  # no point downloading anything without a GPU
         )
-        downloaded = downloads.installed(cuda_libs.PACK)
+        downloaded = downloads.installed(option.pack)
         px = self.px
         for button, show in (
             (self.gpu_download_button, missing),
@@ -742,7 +737,7 @@ class SettingsDialog:
                 button.pack_forget()
         if downloaded is not None:
             size = model_files.format_size(model_files.folder_size(downloaded))
-            self.gpu_remove_button.configure(text=f"Remove GPU libraries ({size})")
+            self.gpu_remove_button.configure(text=f"Remove the {option.short} ({size})")
 
     def _show_engine_options(self, local: bool | None = None) -> None:
         local = self._is_local() if local is None else local
@@ -764,12 +759,20 @@ class SettingsDialog:
             and not engine.loaded
             and not engine.load_error
         )
+        # The copy of each model the local engine uses: faster-whisper's, or
+        # whisper.cpp's on an Apple Silicon GPU. The total counts both.
+        local = engine if isinstance(engine, local_whisper.FasterWhisperEngine) else None
         selected = self.model_var.get()
         total = 0
         for row in self.model_rows:
-            size = model_files.model_size(row.model.repo)
-            total += size
-            is_selected = row.model.name == selected
+            name = row.model.name
+            total += model_files.model_size(row.model.repo)
+            total += sum(p.stat().st_size for p in whisper_cpp.ggml_files(name))
+            if local is not None:
+                size = local.model_size(name)
+            else:
+                size = model_files.model_size(row.model.repo)
+            is_selected = name == selected
             row.refresh(size > 0, is_selected, downloading and is_selected)
         self.disk_used.configure(text=f"{model_files.format_size(total)} on this computer ·")
         self._refresh_hints()
@@ -876,21 +879,23 @@ class SettingsDialog:
 
     def _on_gpu(self, value: bool) -> None:
         app = self.app
+        option = self.gpu_option
         app.gpu_note = None
         if not value:
             app.cancel_gpu_download()
             self._update(use_gpu=False)
-        elif not cuda_libs.managed() or cuda_libs.find() is not None:
+        elif option.ready():
             self._update(use_gpu=True)
-        elif not cuda_libs.nvidia_driver():
-            app.gpu_note = "No NVIDIA GPU was found, so VibeScribe runs on the CPU."
+        elif not option.hardware():
+            app.gpu_note = option.no_hardware
         elif self._ask_gpu_download():
             app.download_gpu_libraries()
+        # Not now: the switch goes back off, and nothing is downloaded.
         self.refresh_engine_status()
 
     def _ask_gpu_download(self) -> bool:
         return messagebox.askyesno(
-            "VibeScribe", gpu_download_prompt(), icon="question", parent=self.win
+            "VibeScribe", self.gpu_option.download_prompt(), icon="question", parent=self.win
         )
 
     def _on_download_gpu(self) -> None:
@@ -899,14 +904,15 @@ class SettingsDialog:
         self.refresh_engine_status()
 
     def _on_remove_gpu(self) -> None:
-        folder = downloads.installed(cuda_libs.PACK)
+        option = self.gpu_option
+        folder = downloads.installed(option.pack)
         if folder is None:
             return
         size = model_files.format_size(model_files.folder_size(folder))
         if not messagebox.askyesno(
             "VibeScribe",
-            f"Remove NVIDIA's GPU libraries?\n\nThis frees {size}, and VibeScribe runs on the "
-            "CPU. If you turn the GPU on again, they're downloaded again.",
+            f"Remove {option.thing}?\n\nThis frees {size}, and VibeScribe runs on the "
+            "CPU. If you turn the GPU on again, VibeScribe asks before downloading again.",
             icon="warning",
             parent=self.win,
         ):
@@ -917,7 +923,10 @@ class SettingsDialog:
     def _delete_model(self, model: Model) -> None:
         if model.name == self.app.settings.model:
             return  # the model in use; its row has no delete button
-        size = model_files.format_size(model_files.model_size(model.repo))
+        size = model_files.format_size(
+            model_files.model_size(model.repo)
+            + sum(p.stat().st_size for p in whisper_cpp.ggml_files(model.name))
+        )
         if not messagebox.askyesno(
             "VibeScribe",
             f"Delete the {model.name} model?\n\nThis frees {size}. "
@@ -928,6 +937,7 @@ class SettingsDialog:
             return
         try:
             model_files.delete_model(model.repo)
+            whisper_cpp.delete_model(model.name)  # its copy for the Apple Silicon GPU
         except OSError as exc:
             messagebox.showerror(
                 "VibeScribe", f"Couldn't delete the {model.name} model:\n{exc}", parent=self.win

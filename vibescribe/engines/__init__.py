@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from vibescribe.engines.base import Engine, EngineError, StatusCallback
 from vibescribe.engines.cloud_api import CloudEngine
 from vibescribe.engines.local_whisper import FasterWhisperEngine
+from vibescribe.engines.whisper_cpp import WhisperCppEngine
 
 if TYPE_CHECKING:
     from vibescribe.settings import Settings
@@ -28,6 +29,7 @@ __all__ = [
     "EngineError",
     "FasterWhisperEngine",
     "StatusCallback",
+    "WhisperCppEngine",
     "available_engines",
     "describe_model",
     "engine_class",
@@ -39,6 +41,10 @@ log = logging.getLogger(__name__)
 # In the order Settings lists them. The first is the default.
 ENGINES: tuple[type[Engine], ...] = (FasterWhisperEngine, CloudEngine)
 DEFAULT_ENGINE = FasterWhisperEngine.id
+# Engines Settings doesn't list, picked in place of one that it does: the GPU
+# switch on an Apple Silicon Mac runs Local with whisper.cpp (see engine_for).
+# History keeps their ids, so they're named here to be described there.
+VARIANTS: tuple[type[Engine], ...] = (WhisperCppEngine,)
 # Ids that older versions saved.
 _OLD_IDS = {"local": FasterWhisperEngine.id}
 
@@ -49,7 +55,15 @@ def migrate_id(engine_id: object) -> object:
 
 
 def engine_class(engine_id: str) -> type[Engine] | None:
-    return next((e for e in ENGINES if e.id == engine_id), None)
+    return next((e for e in ENGINES + VARIANTS if e.id == engine_id), None)
+
+
+def engine_for(settings: Settings) -> type[Engine]:
+    """The engine that runs for these settings."""
+    kind = engine_class(settings.engine) or engine_class(DEFAULT_ENGINE)
+    if kind is FasterWhisperEngine and settings.use_gpu and WhisperCppEngine.available():
+        return WhisperCppEngine
+    return kind
 
 
 def available_engines() -> list[type[Engine]]:
@@ -73,20 +87,22 @@ def describe_model(engine_id: str, model: str) -> str:
 class EngineCache:
     """The engine for the current settings, reusing one already made for them.
 
-    One engine of each kind is kept, so switching to the cloud and back to
-    Local doesn't load the local model again.
+    One local engine and one of each other kind are kept, so switching to the
+    cloud and back to Local doesn't load the local model again. Only one local
+    model is kept loaded, on the GPU or the CPU, as each can be gigabytes.
     """
 
     def __init__(self) -> None:
         self._engines: dict[str, Engine] = {}
 
     def get(self, settings: Settings) -> Engine:
-        kind = engine_class(settings.engine) or engine_class(DEFAULT_ENGINE)
+        kind = engine_for(settings)
         engine = kind.from_settings(settings)
-        kept = self._engines.get(kind.id)
+        slot = "local" if kind.local else kind.id
+        kept = self._engines.get(slot)
         if kept is not None and kept.key == engine.key:
             return kept
-        self._engines[kind.id] = engine
+        self._engines[slot] = engine
         return engine
 
     def clear(self) -> None:

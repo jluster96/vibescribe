@@ -265,3 +265,48 @@ def test_folder_place():
     assert place("nvidia/cublas/bin/nvblas64_12.dll") is None
     assert place("nvidia/cublas/lib/cublas64_12.dll") is None
     assert place("cublas64_12.dll") is None
+
+
+# --- one file (a model) ----------------------------------------------------------
+
+
+def test_download_file_checks_it_and_puts_it_in_place(tmp_path):
+    data = b"model weights" * 50
+    file = wheel_for(data, "ggml-base.bin")
+    target = tmp_path / "models" / "ggml-base.bin"
+    progress = []
+    server = Server({file.url: data})
+    got = downloads.download_file(
+        file, target, "the base model", lambda d, t: progress.append((d, t)), None, server
+    )
+    assert got == target
+    assert target.read_bytes() == data
+    assert progress[-1] == (len(data), len(data))
+    assert sorted(p.name for p in target.parent.iterdir()) == ["ggml-base.bin"]
+
+
+@pytest.mark.parametrize("problem", ["damaged", "interrupted", "no network"])
+def test_a_failed_file_download_leaves_nothing(tmp_path, problem):
+    data = b"model weights" * 50
+    file = wheel_for(data, "ggml-base.bin")
+    target = tmp_path / "models" / "ggml-base.bin"
+    server = Server({file.url: data[:-1] + b"X" if problem == "damaged" else data})
+    if problem == "interrupted":
+        server.fail_after = len(data) // 2
+    if problem == "no network":
+        server.files = {}
+    with pytest.raises(DownloadError, match="the base model"):
+        downloads.download_file(file, target, "the base model", None, None, server)
+    assert list(target.parent.iterdir()) == []
+
+
+def test_cancelling_a_file_download_leaves_nothing(tmp_path):
+    data = b"model weights" * 50
+    file = wheel_for(data, "ggml-base.bin")
+    target = tmp_path / "ggml-base.bin"
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(DownloadCancelled):
+        server = Server({file.url: data})
+        downloads.download_file(file, target, "the base model", None, cancel, server)
+    assert list(tmp_path.iterdir()) == []
