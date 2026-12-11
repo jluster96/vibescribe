@@ -310,3 +310,27 @@ def test_cancelling_a_file_download_leaves_nothing(tmp_path):
         server = Server({file.url: data})
         downloads.download_file(file, target, "the base model", None, cancel, server)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_download_stopped_by_quitting_is_deleted_next_time(tmp_path):
+    # The app quit mid-download: its daemon thread never reached the clean-up.
+    folder = tmp_path / "models"
+    folder.mkdir()
+    stopped = folder / f"{downloads.PARTIAL_PREFIX}abc123"
+    stopped.write_bytes(b"x" * 500)
+    finished = folder / "ggml-small.bin"
+    finished.write_bytes(b"keep")
+    data = b"model weights" * 50
+    file = wheel_for(data, "ggml-base.bin")
+    server = Server({file.url: data})
+    downloads.download_file(file, folder / "ggml-base.bin", "the base model", None, None, server)
+    assert sorted(p.name for p in folder.iterdir()) == ["ggml-base.bin", "ggml-small.bin"]
+
+
+def test_remove_partial_files(tmp_path):
+    (tmp_path / f"{downloads.PARTIAL_PREFIX}1").write_bytes(b"x" * 10)
+    (tmp_path / f"{downloads.PARTIAL_PREFIX}2").write_bytes(b"x" * 5)
+    (tmp_path / "ggml-base.bin").write_bytes(b"keep")
+    assert downloads.remove_partial_files(tmp_path) == 15
+    assert [p.name for p in tmp_path.iterdir()] == ["ggml-base.bin"]
+    assert downloads.remove_partial_files(tmp_path / "missing") == 0

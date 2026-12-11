@@ -470,3 +470,11 @@ def test_loaded_ok():
     assert wc.loaded_ok(GPU_LOG.decode())
     assert not wc.loaded_ok("whisper_init_state: failed to init decoder allocator\n")
     assert not wc.loaded_ok("")
+
+
+def test_tidy_deletes_stopped_model_downloads_only(mac):
+    stopped = mac / wc.FOLDER / f"{downloads.PARTIAL_PREFIX}xyz"
+    stopped.write_bytes(b"x" * 100)
+    wc.tidy()
+    assert not stopped.exists()
+    assert wc.ggml_files("base")  # the finished model stays

@@ -170,10 +170,13 @@ def download_file(
     """Download one pinned file (not a wheel) to ``target``, checked; returns ``target``.
 
     Like a pack, it appears only when complete: it's downloaded next to
-    ``target`` under a temporary name, then renamed. Raises DownloadError.
+    ``target`` under a temporary name, then renamed. A temporary file an
+    earlier download left (the app quit partway) is deleted first, so call
+    this for one file at a time per folder. Raises DownloadError.
     """
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        remove_partial_files(target.parent)
         fd, name = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=target.parent)
         os.close(fd)
     except OSError as exc:
@@ -193,6 +196,27 @@ def download_file(
         partial.unlink(missing_ok=True)
     log.info("Downloaded %s into %s", label, target)
     return target
+
+
+def remove_partial_files(folder: Path) -> int:
+    """Delete what downloads that stopped partway left in ``folder``. Returns the bytes freed.
+
+    Only ``download_file``'s temporary files, never a finished one.
+    """
+    freed = 0
+    if not folder.is_dir():
+        return 0
+    for path in folder.glob(f"{PARTIAL_PREFIX}*"):
+        try:
+            if path.is_file():
+                size = path.stat().st_size
+                path.unlink()
+                freed += size
+        except OSError:
+            log.debug("Couldn't delete %s", path, exc_info=True)
+    if freed:
+        log.info("Deleted %d bytes of stopped downloads in %s", freed, folder)
+    return freed
 
 
 def _fetch(

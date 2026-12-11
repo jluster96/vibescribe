@@ -27,6 +27,7 @@ from PIL import ImageTk
 
 from vibescribe import audio, calls, chunker, downloads, engines, gpu_options, levels, live_typing
 from vibescribe import settings as settings_store
+from vibescribe.engines import whisper_cpp
 from vibescribe.history import Entry, History
 from vibescribe.hotkeys import (
     PAUSE_STOP_SECONDS,
@@ -173,6 +174,8 @@ class MainWindow:
         if self.gpu is not None:
             try:
                 downloads.tidy(self.gpu.pack)  # a removal or download an earlier run left
+                if self.gpu is gpu_options.APPLE:
+                    whisper_cpp.tidy()  # model downloads the app quit during
             except Exception:
                 log.warning("Couldn't tidy the %s folder", self.gpu.short, exc_info=True)
         self._engines = engines.EngineCache()

@@ -126,6 +126,11 @@ def delete_model(model: str, roots: list[Path] | None = None) -> int:
     return freed
 
 
+def tidy() -> None:
+    """Delete model downloads an earlier run left unfinished (the app quit partway)."""
+    downloads.remove_partial_files(models_dir() / FOLDER)
+
+
 def model_path(model: str, on_status: StatusCallback) -> Path:
     """A local copy of the model's GGML file, downloaded (once) if there isn't one."""
     found = ggml_files(model)
