@@ -66,6 +66,11 @@ class Engine(ABC):
         """This engine for the log, and the Settings dialog."""
         return self.describe_model(self.model_name)
 
+    @property
+    def device_used(self) -> str:
+        """What the model ran on, for history: "GPU" or "CPU"; empty for the cloud."""
+        return ""
+
     def load(self, on_status: StatusCallback) -> None:
         """Get ready to transcribe; may download. Raises EngineError with a message."""
         return  # nothing to do for an engine with nothing to load

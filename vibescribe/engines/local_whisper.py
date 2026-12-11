@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from vibescribe import calls, cuda_libs
+from vibescribe import calls, cuda_libs, model_files
 from vibescribe.engines.base import Engine, EngineError, StatusCallback
 from vibescribe.model_files import model_roots, models_dir
 
@@ -67,6 +67,10 @@ class FasterWhisperEngine(Engine):
     def describe_model(cls, model: str) -> str:
         return f"{model} model"
 
+    @property
+    def device_used(self) -> str:
+        return self.active_device or ""
+
     def describe(self) -> str:
         text = super().describe()
         return f"{text} (GPU)" if self.active_device == "GPU" else text
@@ -75,29 +79,32 @@ class FasterWhisperEngine(Engine):
         name = self.model
         on_status(f"Loading {name} model…")
         self.gpu_error = None
+        if self.device == "cuda":
+            try:
+                if cuda_libs.managed():
+                    found = cuda_libs.find()
+                    if found is None:
+                        raise MissingLibraries()
+                    cuda_libs.use(found)
+                compute = gpu_compute_type()
+                log.info("Loading %s on the GPU with compute type %s", name, compute)
+                self._model = self._open(name, ("cuda", compute), on_status)
+                self.active_device = "GPU"
+                self.compute_type = compute
+                return
+            except Exception as exc:
+                self.gpu_error = gpu_error_message(exc)
+                if isinstance(exc, MissingLibraries):
+                    log.info("GPU libraries not found, using the CPU")
+                else:
+                    log.warning("GPU unavailable, using the CPU (%s). See %s", exc, GPU_HELP_URL)
+                on_status("GPU not available, loading on the CPU…")
+        self._load_on_cpu(on_status)
+
+    def _load_on_cpu(self, on_status: StatusCallback) -> None:
+        """Load the model on the CPU: the default, and where a GPU that failed falls back to."""
+        name = self.model
         try:
-            if self.device == "cuda":
-                try:
-                    if cuda_libs.managed():
-                        found = cuda_libs.find()
-                        if found is None:
-                            raise MissingLibraries()
-                        cuda_libs.use(found)
-                    compute = gpu_compute_type()
-                    log.info("Loading %s on the GPU with compute type %s", name, compute)
-                    self._model = self._open(name, ("cuda", compute), on_status)
-                    self.active_device = "GPU"
-                    self.compute_type = compute
-                    return
-                except Exception as exc:
-                    self.gpu_error = gpu_error_message(exc)
-                    if isinstance(exc, MissingLibraries):
-                        log.info("GPU libraries not found, using the CPU")
-                    else:
-                        log.warning(
-                            "GPU unavailable, using the CPU (%s). See %s", exc, GPU_HELP_URL
-                        )
-                    on_status("GPU not available, loading on the CPU…")
             self._model = self._open(name, _CPU, on_status)
             self.active_device = "CPU"
             self.compute_type = _CPU[1]
@@ -107,6 +114,12 @@ class FasterWhisperEngine(Engine):
                 f"Couldn't load the {name} model. The first use of each model needs an "
                 f"internet connection to download it. ({exc})"
             ) from exc
+
+    def model_size(self, model: str) -> int:
+        """Bytes the copy of ``model`` this engine uses takes; 0 if it isn't downloaded."""
+        from vibescribe.models import MODELS
+
+        return model_files.model_size(MODELS[model].repo) if model in MODELS else 0
 
     @staticmethod
     def _open(name: str, device: tuple[str, str], on_status: StatusCallback):  # noqa: ANN205

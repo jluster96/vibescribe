@@ -36,6 +36,12 @@ dependencies = [
 cuda = [
     "nvidia-cublas-cu12==12.9.2.10 ; sys_platform == 'win32'",
 ]
+# whisper.cpp with Metal for the "Use the GPU (Apple Silicon)" setting, the
+# same version the app downloads (vibescribe/apple_gpu.py). Only its native
+# module is used.
+metal = [
+    "pywhispercpp==1.5.1 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [project.urls]
 Homepage = "https://github.com/jluster96/vibescribe"

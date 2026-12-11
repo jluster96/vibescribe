@@ -4,8 +4,9 @@ A ``Pack`` is a set of wheels from PyPI, each pinned by version and SHA-256
 hash, and the files to take out of them. It's downloaded only when the user
 agrees to it, into ``<data folder>/<pack.name>/<pack.version>/``, and used
 offline from then on. Nothing here knows what the files are for: the NVIDIA
-GPU libraries (``cuda_libs``) are one pack, and another engine's runtime can
-be another.
+GPU libraries (``cuda_libs``) are one pack, and whisper.cpp for the Apple
+Silicon GPU (``apple_gpu``) another. ``download_file`` fetches a single
+pinned file the same way, such as a model.
 
 The folder appears only when it's complete. Files are unpacked into a
 temporary folder next to it, which is renamed into place at the end, so a
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -53,7 +55,7 @@ class DownloadCancelled(DownloadError):
 
 @dataclass(frozen=True)
 class Wheel:
-    """One pinned wheel on PyPI."""
+    """One pinned file to download: a wheel on PyPI, or a model file."""
 
     url: str
     sha256: str
@@ -135,7 +137,7 @@ def download(
                 if on_progress is not None:
                     on_progress(before + got, total)
 
-            _fetch(pack, wheel, archive, progress, cancel, opener)
+            _fetch(pack.label, wheel, archive, progress, cancel, opener)
             _unpack(pack, archive, files)
             archive.unlink()
             done += wheel.size
@@ -157,15 +159,75 @@ def download(
     return pack.folder
 
 
+def download_file(
+    file: Wheel,
+    target: Path,
+    label: str,
+    on_progress: ProgressCallback | None = None,
+    cancel: threading.Event | None = None,
+    opener: Callable = urllib.request.urlopen,
+) -> Path:
+    """Download one pinned file (not a wheel) to ``target``, checked; returns ``target``.
+
+    Like a pack, it appears only when complete: it's downloaded next to
+    ``target`` under a temporary name, then renamed. A temporary file an
+    earlier download left (the app quit partway) is deleted first, so call
+    this for one file at a time per folder. Raises DownloadError.
+    """
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        remove_partial_files(target.parent)
+        fd, name = tempfile.mkstemp(prefix=PARTIAL_PREFIX, dir=target.parent)
+        os.close(fd)
+    except OSError as exc:
+        raise DownloadError(f"Couldn't save {label}: {exc}") from exc
+    partial = Path(name)
+    try:
+
+        def progress(got: int) -> None:
+            if on_progress is not None:
+                on_progress(got, file.size)
+
+        _fetch(label, file, partial, progress, cancel, opener)
+        os.replace(partial, target)
+    except OSError as exc:
+        raise DownloadError(f"Couldn't save {label}: {exc}") from exc
+    finally:
+        partial.unlink(missing_ok=True)
+    log.info("Downloaded %s into %s", label, target)
+    return target
+
+
+def remove_partial_files(folder: Path) -> int:
+    """Delete what downloads that stopped partway left in ``folder``. Returns the bytes freed.
+
+    Only ``download_file``'s temporary files, never a finished one.
+    """
+    freed = 0
+    if not folder.is_dir():
+        return 0
+    for path in folder.glob(f"{PARTIAL_PREFIX}*"):
+        try:
+            if path.is_file():
+                size = path.stat().st_size
+                path.unlink()
+                freed += size
+        except OSError:
+            log.debug("Couldn't delete %s", path, exc_info=True)
+    if freed:
+        log.info("Deleted %d bytes of stopped downloads in %s", freed, folder)
+    return freed
+
+
 def _fetch(
-    pack: Pack,
+    label: str,
     wheel: Wheel,
     target: Path,
     on_progress: Callable[[int], None],
     cancel: threading.Event | None,
     opener: Callable,
 ) -> None:
-    """Download one wheel to ``target``, checking its size and hash."""
+    """Download one file to ``target``, checking its size and hash."""
     digest = hashlib.sha256()
     got = 0
     log.info("Downloading %s", wheel.url)
@@ -186,9 +248,9 @@ def _fetch(
     except OSError as exc:
         if isinstance(exc, urllib.error.URLError | TimeoutError | ConnectionError):
             raise DownloadError(
-                f"Couldn't download {pack.label}. Check the internet connection. ({exc})"
+                f"Couldn't download {label}. Check the internet connection. ({exc})"
             ) from exc
-        raise DownloadError(f"Couldn't save {pack.label}: {exc}") from exc
+        raise DownloadError(f"Couldn't save {label}: {exc}") from exc
     if got != wheel.size or digest.hexdigest() != wheel.sha256:
         log.warning(
             "%s: got %d bytes with SHA-256 %s, expected %d and %s",
@@ -199,7 +261,7 @@ def _fetch(
             wheel.sha256,
         )
         raise DownloadError(
-            f"The download of {pack.label} was incomplete or damaged, so it wasn't used. "
+            f"The download of {label} was incomplete or damaged, so it wasn't used. "
             "Try again later."
         )
 

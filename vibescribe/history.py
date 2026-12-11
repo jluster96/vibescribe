@@ -25,6 +25,7 @@ HISTORY_FILENAME = "history.jsonl"
 MAX_ENTRIES = 500
 # A dictation, or a call transcript with You / Others turns (see calls.py).
 KINDS = ("dictation", "call")
+DEVICES = ("GPU", "CPU")
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,9 @@ class Entry:
     duration: float = 0.0  # seconds of audio
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     kind: str = "dictation"
+    # What a local model ran on: "GPU" or "CPU". Empty for the cloud, and for
+    # entries saved before this was recorded.
+    device: str = ""
 
     @property
     def is_call(self) -> bool:
@@ -56,6 +60,7 @@ class Entry:
             id=str(data.get("id") or uuid.uuid4().hex),
             # Entries saved before calls existed have no kind: dictations.
             kind=data.get("kind") if data.get("kind") in KINDS else "dictation",
+            device=data.get("device") if data.get("device") in DEVICES else "",
         )
 
 
@@ -97,7 +102,7 @@ def format_duration(seconds: float) -> str:
 
 
 def describe(entry: Entry) -> str:
-    """The line above a transcription's text: time, kind, length and model."""
+    """The line above a transcription's text: time, kind, length, model and what it ran on."""
     parts = [format_clock(entry.timestamp)]
     if entry.is_call:
         parts.append("Call")
@@ -105,6 +110,8 @@ def describe(entry: Entry) -> str:
         parts.append(format_duration(entry.duration))
     if entry.model:
         parts.append(engines.describe_model(entry.engine, entry.model))
+    if entry.device:
+        parts.append(entry.device)
     return " · ".join(parts)
 
 

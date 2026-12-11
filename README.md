@@ -9,7 +9,7 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 ## Features
 
 - **Push-to-talk anywhere.** Hold **Right Ctrl** (**Right Option** on a Mac) in any app, speak, release. The transcription is copied to the clipboard, and with auto-paste on, typed into the app you're in.
-- **Private and offline.** Transcription runs on your computer: on the CPU, or on an NVIDIA GPU if you turn that on. After a model's one-time download, no internet connection is needed.
+- **Private and offline.** Transcription runs on your computer: on the CPU, or on the GPU if you turn that on (an NVIDIA card, or an Apple Silicon Mac's). After a model's one-time download, no internet connection is needed.
 - **Fast on ordinary laptops.** faster-whisper with int8 quantization; models from `tiny` to `large-v3`, including `turbo`.
 - **Accurate with your vocabulary.** Add names and jargon ("PostgreSQL, Kubernetes") so Whisper spells them right.
 - **Optional cloud transcription.** Use your own API key with OpenAI, Groq or any OpenAI-compatible endpoint. Keys are stored in Windows Credential Manager or the macOS Keychain, never in a file.
@@ -72,7 +72,7 @@ GPU memory is the most each model used on that GPU, including what CUDA itself t
 
 Times are for transcription only, after the model has loaded. The RTX 3050 is an entry-level card, so results on other GPUs will differ.
 
-It needs a recent NVIDIA driver and NVIDIA's CUDA 12 cuBLAS library, which isn't included with VibeScribe, to keep the download small. The first time you turn the switch on, VibeScribe offers to download it: a one-time download of about 553 MB from PyPI (771 MB on disk), saved in the `cuda` folder inside the data folder and checked against a fixed hash. Dictation keeps working on the CPU while it downloads, and the GPU is used as soon as it's done. **Remove GPU libraries** under the switch deletes that copy again.
+It needs a recent NVIDIA driver and NVIDIA's CUDA 12 cuBLAS library, which isn't included with VibeScribe, to keep the download small. The first time you turn the switch on, VibeScribe offers to download it: a one-time download of about 553 MB from PyPI (771 MB on disk), saved in the `cuda` folder inside the data folder and checked against a fixed hash. Dictation keeps working on the CPU while it downloads, and the GPU is used as soon as it's done. **Remove the GPU libraries** under the switch deletes that copy again.
 
 Nothing is downloaded if VibeScribe finds cuBLAS already on the computer. It looks in this order:
 
@@ -84,7 +84,19 @@ cuDNN isn't needed: CTranslate2 doesn't use it for Whisper.
 
 RTX cards run the model in float16. Older cards that can't, such as the GTX 10-series, run it in int8 (or float32 on the oldest), which is still faster than the CPU; Settings shows which under the switch, for example **Running on the GPU (int8_float32)**.
 
-If the GPU can't be used (no NVIDIA GPU, a failed download, an old driver), VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Macs don't have this setting: the speech library has no GPU support on macOS.
+If the GPU can't be used (no NVIDIA GPU, a failed download, an old driver), VibeScribe runs the model on the CPU instead, and Settings says why under the switch. The log (`vibescribe.log` in the data folder) has the details. Apple Silicon Macs have a GPU switch of their own: see the next section.
+
+### GPU acceleration (Apple Silicon)
+
+On an Apple Silicon Mac, turn on **Settings → Model → Use the GPU (Apple Silicon)** to run the local model on the Mac's GPU. faster-whisper has no GPU support on macOS, so with the switch on VibeScribe runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with Metal instead. It helps most with the bigger models, such as `turbo` and `large-v3`. Intel Macs don't have the switch. CPU and GPU timings will be added here once they've been measured on Apple Silicon hardware.
+
+whisper.cpp isn't included with VibeScribe. The first time you turn the switch on, VibeScribe asks before downloading it: a one-time download of about 4 MB from PyPI ([pywhispercpp](https://pypi.org/project/pywhispercpp/)'s wheel for the app's Python), saved in the `whisper-cpp` folder inside the data folder and checked against a fixed hash. Choose **No** and the switch goes back off, with nothing downloaded. **Remove the Apple Silicon engine** under the switch deletes that copy again.
+
+whisper.cpp uses its own model files, so each model is downloaded once more the first time you use it on the GPU, from [whisper.cpp's model repository](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face, into `models/whisper.cpp`. They're about the same size as the CPU models. Deleting a model in **Settings → Model** deletes both copies. Silence is filtered out before whisper.cpp hears it, with the same voice detector the CPU uses, so a silent recording gives no text rather than a made-up "Thank you."
+
+When running from source, `uv sync --extra metal` installs pywhispercpp into the environment, and VibeScribe uses that instead, without asking. Run it with `uv run --extra metal vibescribe` (with pip: `pip install pywhispercpp`).
+
+If the GPU can't be used (a failed download, no Metal device, an error loading a model), VibeScribe runs the model on the CPU with faster-whisper instead, and Settings says why under the switch. The log has the details.
 
 ### macOS
 
@@ -166,9 +178,10 @@ Settings (⚙) has a section for each group of settings, listed on the left. Eve
 | Transcription | Engine | **Local (offline)** or **Cloud API (your key)** |
 | | Language | A specific language, or auto-detect |
 | | Custom words | Names and terms Whisper should spell correctly |
-| Model (local) | Model | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower. The list shows each model's download size, how much graphics memory it needs on the GPU, and whether it's on this computer |
+| Model (local) | Model | `tiny`, `base`, `small`, `medium`, `turbo`, `large-v3`. Bigger is more accurate but slower. The list shows each model's download size, how much graphics memory it needs on an NVIDIA GPU, and whether it's on this computer |
 | | Delete (🗑) | Deletes a downloaded model to free disk space. The model in use can't be deleted: pick another one first. A deleted model downloads again if you pick it later |
-| | Use NVIDIA GPU (Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. The first time, offers to download NVIDIA's GPU libraries (553 MB); **Remove GPU libraries** deletes them. See [GPU acceleration](#gpu-acceleration-nvidia) |
+| | Use NVIDIA GPU (Windows) | Runs the model on an NVIDIA graphics card, falling back to the CPU. The first time, offers to download NVIDIA's GPU libraries (553 MB); **Remove the GPU libraries** deletes them. See [GPU acceleration](#gpu-acceleration-nvidia) |
+| | Use the GPU (Apple Silicon) | Runs the model on the Mac's GPU with whisper.cpp, falling back to the CPU. The first time, offers to download whisper.cpp (4 MB); **Remove the Apple Silicon engine** deletes it. See [GPU acceleration (Apple Silicon)](#gpu-acceleration-apple-silicon) |
 | Model (cloud) | Provider, URL, model, key | Presets for OpenAI and Groq, or any OpenAI-compatible endpoint |
 
 Settings, transcription history (`history.jsonl`), logs and models are stored per user in `%APPDATA%\VibeScribe` on Windows and `~/Library/Application Support/VibeScribe` on macOS. **Settings → Data folder → Open** shows the exact location.
@@ -181,6 +194,7 @@ Settings, transcription history (`history.jsonl`), logs and models are stored pe
 - **History:** the text of each transcription and call transcript (not the audio) is saved in `history.jsonl` in the data folder, up to the last 500. Turn off **Keep transcription history on this computer** in Settings to stop saving, and use **Clear all** to delete what's there.
 - **Models:** each model is downloaded once from Hugging Face the first time you select it (the speaker model, the first time you record a call) and saved to the `models` folder inside the data folder above. After that VibeScribe loads it from disk without contacting the network. For a computer with no internet access, copy that `models` folder from a machine where the model has already been downloaded.
 - **GPU libraries (Windows):** downloaded from PyPI only if you turn on **Use NVIDIA GPU** and agree to the download, and saved to the `cuda` folder inside the data folder.
+- **whisper.cpp (Apple Silicon):** downloaded from PyPI only if you turn on **Use the GPU (Apple Silicon)** and agree to the download, and saved to the `whisper-cpp` folder inside the data folder. Its models are then downloaded from Hugging Face once each, the first time each is used on the GPU.
 - **Cloud engine (opt-in):** recordings are sent to the provider you configure and billed to your key. If the request fails, VibeScribe shows an error; it never falls back to sending audio somewhere you didn't choose.
 
 ## How it works
@@ -191,6 +205,7 @@ flowchart LR
     UI -->|start / stop| R[Recorder<br/>16 kHz mono, in memory]
     R -->|chunks cut at pauses,<br/>while recording| W[Transcription worker]
     W -->|local| FW[faster-whisper<br/>int8 on CPU, or NVIDIA GPU]
+    W -->|local, Apple Silicon GPU| WC[whisper.cpp<br/>Metal]
     W -->|optional| API[OpenAI-compatible API]
     W -->|text| UI
     UI --> C[Clipboard + auto-paste]
@@ -209,7 +224,12 @@ vibescribe/
   speakers.py       telling call speakers apart: voice fingerprints and grouping
   history.py        transcription history (history.jsonl)
   transcriber.py    background worker and chunked streams
-  engines/          speech engines behind one interface: faster-whisper (local), cloud API
+  engines/          speech engines behind one interface: faster-whisper (local), whisper.cpp
+                    (Apple Silicon GPU), cloud API
+  gpu_options.py    the GPU switch per platform, and what turning it on needs
+  cuda_libs.py      finding NVIDIA's GPU libraries (Windows)
+  apple_gpu.py      finding whisper.cpp for the Apple Silicon GPU
+  downloads.py      optional add-ons and models: pinned, hash-checked downloads
   model_files.py    where downloaded models are kept
   cloud.py          optional OpenAI-compatible API client
   hotkeys.py        push-to-talk state machine + pynput listener
@@ -241,7 +261,6 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 ## Roadmap
 
 - A signed and notarized macOS app, and an Intel Mac build
-- Faster local transcription on Apple Silicon
 - Close to tray instead of quitting
 - Search the transcription history
 
@@ -249,7 +268,7 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 
 VibeScribe downloads these models the first time they're needed; they aren't bundled with the app.
 
-- **Speech recognition:** OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT), run with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT) in the CTranslate2 format SYSTRAN publishes.
+- **Speech recognition:** OpenAI's [Whisper](https://github.com/openai/whisper) models (MIT), run with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT) in the CTranslate2 format SYSTRAN publishes. On the Apple Silicon GPU, run with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) through [pywhispercpp](https://github.com/absadiki/pywhispercpp) (MIT), in the GGML format whisper.cpp publishes.
 - **Telling call speakers apart:** [WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s ResNet34 speaker model ([Apache-2.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34)), trained on the [VoxCeleb](https://www.robots.ox.ac.uk/~vgg/data/voxceleb/) dataset, run with [ONNX Runtime](https://onnxruntime.ai/) (MIT).
 
 ## License
