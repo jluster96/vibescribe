@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from vibescribe import cloud, engines, model_files, startup
+from vibescribe import cloud, cuda_libs, downloads, engines, model_files, startup
 from vibescribe.engines import local_whisper
 from vibescribe.hotkeys import PAUSE_STOP_SECONDS, display_hotkey
 from vibescribe.models import LANGUAGES, MODELS, Model
@@ -51,6 +51,26 @@ SECTIONS = (
 def section_ids(speakers: bool) -> list[str]:
     """The sections this computer shows: Calls only where speakers can be recorded."""
     return [s for s, _, _ in SECTIONS if s != "calls" or speakers]
+
+
+def gpu_status(engine_status: str, downloading: float | None, note: str | None) -> str:
+    """The line under the GPU switch: the download's progress, why the GPU is off, or
+    what the model runs on."""
+    if downloading is not None:
+        return f"Downloading NVIDIA's GPU libraries… {round(downloading * 100)}%"
+    return note or engine_status
+
+
+def gpu_download_prompt() -> str:
+    """What's asked before NVIDIA's GPU libraries are downloaded."""
+    download = model_files.format_size(cuda_libs.PACK.download_size)
+    on_disk = model_files.format_size(cuda_libs.INSTALLED_SIZE)
+    return (
+        "Download NVIDIA's GPU libraries?\n\n"
+        "Running on the GPU needs NVIDIA's CUDA libraries: a one-time download of about "
+        f"{download} ({on_disk} on disk). They're saved in VibeScribe's data folder.\n\n"
+        "VibeScribe keeps running on the CPU until the download is done."
+    )
 
 
 def model_hint(settings: Settings, gpu: bool) -> str:
@@ -537,14 +557,15 @@ class SettingsDialog:
         if self.gpu:
             box = tk.Frame(f, bg=theme.PANEL, padx=px(12), pady=px(10))
             box.grid(row=3, column=0, sticky="ew", pady=(px(12), 0))
-            ToggleSwitch(
+            self.gpu_switch = ToggleSwitch(
                 box,
                 "Use NVIDIA GPU (much faster with larger models)",
-                value=self.app.settings.use_gpu,
+                value=self.app.settings.use_gpu or self.app.gpu_download is not None,
                 command=self._on_gpu,
                 font=self.body_font,
                 bg=theme.PANEL,
-            ).grid(row=0, column=0, sticky="w")
+            )
+            self.gpu_switch.grid(row=0, column=0, sticky="w")
             self.device_info = tk.Label(
                 box,
                 bg=theme.PANEL,
@@ -554,6 +575,14 @@ class SettingsDialog:
                 justify="left",
             )
             self.device_info.grid(row=1, column=0, sticky="w", padx=(px(44), 0))
+            buttons = tk.Frame(box, bg=theme.PANEL)
+            buttons.grid(row=2, column=0, sticky="w", padx=(px(44), 0))
+            self.gpu_download_button = ttk.Button(
+                buttons, text="Download GPU libraries", command=self._on_download_gpu
+            )
+            self.gpu_remove_button = ttk.Button(
+                buttons, text="Remove GPU libraries", command=self._on_remove_gpu
+            )
 
     def _build_cloud_model(self, f: ttk.Frame) -> None:
         s = self.app.settings
@@ -616,6 +645,10 @@ class SettingsDialog:
         """Size the content area for the tallest and widest section, both engines' Model."""
         width = height = 0
         local = self._is_local()
+        if self.gpu:
+            # The tallest the GPU box gets: a two-line note and a button under it.
+            self.device_info.configure(text="Running on the CPU. " + "x " * 120)
+            self.gpu_download_button.pack(side="left", pady=(self.px(8), 0))
         for sid, frame in self.sections.items():
             variants = [True, False] if sid == "model" else [local]
             for variant in variants:
@@ -627,6 +660,9 @@ class SettingsDialog:
                 height = max(height, frame.winfo_reqheight())
                 frame.grid_remove()
         self._show_engine_options()
+        if self.gpu:
+            self.gpu_download_button.pack_forget()
+            self.refresh_engine_status()
         pad_x, pad_y = self.px(28) * 2, self.px(22) * 2
         self.content.configure(width=width + pad_x, height=height + pad_y)
         self.content.pack_propagate(False)
@@ -671,8 +707,38 @@ class SettingsDialog:
 
     def refresh_engine_status(self) -> None:
         """Say what the local model runs on; called again when the engine's status changes."""
-        self.device_info.configure(text=local_whisper.device_status(self.app.engine))
+        app = self.app
+        status = local_whisper.device_status(app.engine)
+        self.device_info.configure(text=gpu_status(status, app.gpu_download, app.gpu_note))
+        if self.gpu:
+            self._refresh_gpu_buttons()
         self._refresh_models()
+
+    def _refresh_gpu_buttons(self) -> None:
+        app = self.app
+        downloading = app.gpu_download is not None
+        self.gpu_switch.set_value(app.settings.use_gpu or downloading)
+        # On, but on the CPU for want of the libraries (removed, or a new version).
+        engine = app.engine
+        missing = (
+            app.settings.use_gpu
+            and not downloading
+            and getattr(engine, "gpu_error", None) == local_whisper.NO_LIBRARIES
+            and cuda_libs.nvidia_driver()  # no point downloading them without a GPU
+        )
+        downloaded = downloads.installed(cuda_libs.PACK)
+        px = self.px
+        for button, show in (
+            (self.gpu_download_button, missing),
+            (self.gpu_remove_button, downloaded is not None and not downloading),
+        ):
+            if show:
+                button.pack(side="left", padx=(0, px(8)), pady=(px(8), 0))
+            else:
+                button.pack_forget()
+        if downloaded is not None:
+            size = model_files.format_size(model_files.folder_size(downloaded))
+            self.gpu_remove_button.configure(text=f"Remove GPU libraries ({size})")
 
     def _show_engine_options(self, local: bool | None = None) -> None:
         local = self._is_local() if local is None else local
@@ -805,7 +871,43 @@ class SettingsDialog:
         self.refresh_engine_status()
 
     def _on_gpu(self, value: bool) -> None:
-        self._update(use_gpu=value)
+        app = self.app
+        app.gpu_note = None
+        if not value:
+            app.cancel_gpu_download()
+            self._update(use_gpu=False)
+        elif not cuda_libs.managed() or cuda_libs.find() is not None:
+            self._update(use_gpu=True)
+        elif not cuda_libs.nvidia_driver():
+            app.gpu_note = "No NVIDIA GPU was found, so VibeScribe runs on the CPU."
+        elif self._ask_gpu_download():
+            app.download_gpu_libraries()
+        self.refresh_engine_status()
+
+    def _ask_gpu_download(self) -> bool:
+        return messagebox.askyesno(
+            "VibeScribe", gpu_download_prompt(), icon="question", parent=self.win
+        )
+
+    def _on_download_gpu(self) -> None:
+        if self._ask_gpu_download():
+            self.app.download_gpu_libraries()
+        self.refresh_engine_status()
+
+    def _on_remove_gpu(self) -> None:
+        folder = downloads.installed(cuda_libs.PACK)
+        if folder is None:
+            return
+        size = model_files.format_size(model_files.folder_size(folder))
+        if not messagebox.askyesno(
+            "VibeScribe",
+            f"Remove NVIDIA's GPU libraries?\n\nThis frees {size}, and VibeScribe runs on the "
+            "CPU. If you turn the GPU on again, they're downloaded again.",
+            icon="warning",
+            parent=self.win,
+        ):
+            return
+        self.app.remove_gpu_libraries()
         self.refresh_engine_status()
 
     def _delete_model(self, model: Model) -> None:

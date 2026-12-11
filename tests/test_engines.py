@@ -5,7 +5,7 @@ import threading
 import numpy as np
 import pytest
 
-from vibescribe import calls, engines
+from vibescribe import calls, cuda_libs, engines
 from vibescribe import transcriber as tr
 from vibescribe.engines import CloudEngine, Engine, EngineError, FasterWhisperEngine
 from vibescribe.engines import local_whisper as lw
@@ -198,7 +198,10 @@ def whisper(monkeypatch, tmp_path):
     FakeWhisperModel.fail_on = ()
     monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisperModel)
     monkeypatch.setattr(lw, "model_roots", lambda: [tmp_path])
-    monkeypatch.setattr(lw, "add_cuda_dll_dirs", lambda: [])
+    found = cuda_libs.Found(cuda_libs.PIP, (tmp_path,))
+    monkeypatch.setattr(cuda_libs, "managed", lambda: True)  # as on Windows, whatever runs this
+    monkeypatch.setattr(cuda_libs, "find", lambda: found)
+    monkeypatch.setattr(cuda_libs, "use", lambda found: None)
     gpu_types(monkeypatch, RTX)
     return FakeWhisperModel
 
@@ -265,17 +268,34 @@ def test_loads_on_an_older_gpu_with_int8(whisper, monkeypatch):
     assert lw.device_status(engine) == "Running on the GPU (int8_float32)."
 
 
-def test_falls_back_to_the_cpu_without_cuda_libraries(whisper):
-    whisper.fail_on = ("cuda",)
+def test_falls_back_to_the_cpu_without_cuda_libraries(whisper, monkeypatch):
+    monkeypatch.setattr(cuda_libs, "find", lambda: None)
     statuses = []
     engine = FasterWhisperEngine("base", device="cuda")
     engine.load(statuses.append)
+    assert whisper.made == [("cpu", "int8", True)]  # the GPU isn't tried
+    assert engine.active_device == "CPU"
+    assert engine.gpu_error == lw.NO_LIBRARIES
+    assert "GPU not available, loading on the CPU…" in statuses
+    assert lw.device_status(engine) == f"Running on the CPU. {lw.NO_LIBRARIES}"
+
+
+def test_outside_windows_ctranslate2_finds_cuda_itself(whisper, monkeypatch):
+    monkeypatch.setattr(cuda_libs, "managed", lambda: False)  # Linux
+    monkeypatch.setattr(cuda_libs, "find", lambda: pytest.fail("not looked for"))
+    engine = FasterWhisperEngine("base", device="cuda")
+    engine.load(lambda s: None)
+    assert whisper.made == [("cuda", "float16", True)]
+    assert engine.active_device == "GPU"
+
+
+def test_falls_back_to_the_cpu_when_cuda_libraries_fail_to_load(whisper):
+    whisper.fail_on = ("cuda",)
+    engine = FasterWhisperEngine("base", device="cuda")
+    engine.load(lambda s: None)
     assert [m[0] for m in whisper.made] == ["cuda", "cpu"]
     assert engine.active_device == "CPU"
-    assert engine.compute_type == "int8"
-    assert "CUDA libraries" in engine.gpu_error
-    assert "GPU not available, loading on the CPU…" in statuses
-    assert lw.device_status(engine).startswith("Running on the CPU. The NVIDIA CUDA libraries")
+    assert engine.gpu_error.startswith("NVIDIA's GPU libraries couldn't be loaded")
 
 
 def test_a_model_that_wont_load_anywhere_raises(whisper):
