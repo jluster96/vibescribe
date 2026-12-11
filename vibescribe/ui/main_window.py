@@ -25,7 +25,17 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, chunker, downloads, engines, gpu_options, levels, live_typing
+from vibescribe import (
+    audio,
+    calls,
+    chunker,
+    downloads,
+    engines,
+    gpu_options,
+    levels,
+    live_typing,
+    mac_audio,
+)
 from vibescribe import settings as settings_store
 from vibescribe.engines import whisper_cpp
 from vibescribe.history import Entry, History
@@ -137,7 +147,7 @@ class MainWindow:
         # shows the system dialog the first time.
         self._needs_accessibility = not accessibility_trusted(prompt=True)
         self._hotkey_ok = True
-        # Speakers can be recorded on Windows only (until #25 brings macOS).
+        # Speakers can be recorded on Windows, and on macOS 14.2+ with a process tap.
         self._speakers = audio.speakers_supported()
         self._shown_source: str | None = None  # what the tray menu last showed
 
@@ -927,6 +937,7 @@ class MainWindow:
         if self._recorder.nothing_played:
             # Don't send silence to Whisper: it tends to invent text for it.
             self._drop_live(live, "Nothing was playing on the speakers.")
+            self._warn_if_system_audio_denied()
             return
         if audio.is_too_short(tracks[0]):
             self._drop_live(live, "Too short. Hold the key while you speak.")
@@ -941,12 +952,26 @@ class MainWindow:
         if self._others.nothing_played:
             # Nothing to transcribe there; Whisper would only invent text for silence.
             others = np.zeros(0, dtype=you.dtype)
+            self._warn_if_system_audio_denied()
         if audio.is_too_short(you):
             self._drop_live(live, "Too short to transcribe.")
             return
         self._last_call = (you, others)
         self._last_audio = audio.mix(you, others)
         self._after_recording(live, transcribe, paste=False)
+
+    def _warn_if_system_audio_denied(self) -> None:
+        """Explain a silent system audio recording on a Mac that was refused permission.
+
+        The first recording asks; if the answer is no, macOS sends silence
+        rather than an error, so this is the only sign of it.
+        """
+        if audio.system_audio_denied():
+            messagebox.showerror(
+                "VibeScribe",
+                f"VibeScribe isn't allowed to record system audio.\n\n{mac_audio.PERMISSION_HINT}",
+                parent=self.root,
+            )
 
     def _drop_live(self, live: LiveRecording | None, message: str) -> None:
         if live is not None:

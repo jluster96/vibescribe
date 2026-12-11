@@ -1,10 +1,12 @@
-"""Recording (from a microphone or, on Windows, system audio) and playback.
+"""Recording (from a microphone or system audio) and playback.
 
 Audio is kept in memory as mono float32 at 16 kHz, the format Whisper
 expects, so nothing is written to disk and no ffmpeg is needed.
 
-System audio is recorded with WASAPI loopback through PyAudioWPatch, because
-the PortAudio build that ships with sounddevice doesn't offer loopback devices.
+On Windows, system audio is recorded with WASAPI loopback through
+PyAudioWPatch, because the PortAudio build that ships with sounddevice doesn't
+offer loopback devices. On macOS 14.2+ it comes from a Core Audio process tap
+(``mac_audio``): one source, everything the Mac plays but this app.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from vibescribe import levels
+from vibescribe import levels, mac_audio
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +33,11 @@ _PYAUDIO_LOOPBACK_TAG = " [Loopback]"
 # Loopback delivers nothing while nothing plays. A gap longer than this
 # between buffers is filled with silence, so the clip keeps real time.
 GAP_TOLERANCE_SECONDS = 0.1
+# Quieter than this (about -80 dBFS) is silence. A Mac's tap sends silence
+# while nothing plays, where Windows sends nothing at all.
+AUDIBLE_LEVEL = 1e-4
+# The one system audio source on a Mac.
+MAC_SYSTEM_AUDIO = "All sound on this Mac"
 
 
 @dataclass(frozen=True)
@@ -121,8 +128,17 @@ def _loopback_infos(pa) -> list[dict]:  # noqa: ANN001
     return infos
 
 
+def _taps() -> bool:
+    """Whether system audio comes from a Core Audio process tap (macOS 14.2+)."""
+    return sys.platform == "darwin" and mac_audio.taps_supported()
+
+
 def list_loopback_devices() -> list[InputDevice]:
-    """Output devices whose sound can be recorded. Empty outside Windows."""
+    """Output devices to pick from for system audio.
+
+    Empty on a Mac, where the one source (everything it plays) is the default,
+    and where system audio can't be recorded.
+    """
     pyaudio = _pyaudio()
     if pyaudio is None:
         return []
@@ -137,8 +153,13 @@ def list_loopback_devices() -> list[InputDevice]:
 
 
 def speakers_supported() -> bool:
-    """Whether system audio can be recorded here (Windows, with PyAudioWPatch)."""
-    return _pyaudio() is not None
+    """Whether system audio can be recorded here (Windows, or macOS 14.2+)."""
+    return _taps() or _pyaudio() is not None
+
+
+def system_audio_denied() -> bool:
+    """Whether a Mac has turned down the permission to record system audio."""
+    return _taps() and mac_audio.permission_denied()
 
 
 def resolve_microphone(name: str | None) -> InputDevice | None:
@@ -166,7 +187,10 @@ def resolve_speaker(name: str | None) -> InputDevice:
     The default is looked up each time, so it follows whatever Windows is
     playing to right now. A saved output that has gone falls back to the
     default speakers, not to a microphone, so the source the user picked is kept.
+    On a Mac it's always everything the Mac plays.
     """
+    if _taps():
+        return InputDevice(index=-1, name=MAC_SYSTEM_AUDIO, loopback=True)
     pyaudio = _pyaudio()
     if pyaudio is None:
         raise RuntimeError("System audio recording isn't available on this computer")
@@ -380,6 +404,17 @@ class _LoopbackStream:
             self._pa.terminate()
 
 
+def _system_audio_stream(name: str, callback):  # noqa: ANN001, ANN202
+    """A stream of what an output plays: a process tap on a Mac, else WASAPI loopback."""
+    if _taps():
+        return mac_audio.TapStream(callback)
+    return _LoopbackStream(name, callback)
+
+
+def is_audible(block: np.ndarray) -> bool:
+    return block.size > 0 and float(np.max(np.abs(block))) > AUDIBLE_LEVEL
+
+
 class Recorder:
     """Records from a microphone or system audio until ``stop()`` returns the audio."""
 
@@ -392,9 +427,9 @@ class Recorder:
         self._peak = 0.0  # loudest block since the level was last read
         self._loopback = False
         self._started_at = 0.0
-        self._received = 0  # frames that came from the device, not gap filling
+        self._heard = False  # a system audio block wasn't silent
         self._resampler: Resampler | None = None  # set once take_new() is used
-        # After stop(): True if a system audio source played nothing at all.
+        # After stop(): True if a system audio source played nothing but silence.
         self.nothing_played = False
 
     @property
@@ -412,14 +447,14 @@ class Recorder:
         with self._lock:
             self._chunks = []
             self._frames = 0
-            self._received = 0
+            self._heard = False
             self._peak = 0.0
             self._started_at = time.monotonic()
         self.nothing_played = False
         self._resampler = None
         self._loopback = bool(device and device.loopback)
         if self._loopback:
-            stream = _LoopbackStream(device.name, self._add_loopback_block)
+            stream = _system_audio_stream(device.name, self._add_loopback_block)
             self._rate = stream.rate
             with self._lock:
                 self._started_at = time.monotonic()
@@ -459,7 +494,6 @@ class Recorder:
         with self._lock:
             self._chunks.append(block)
             self._frames += len(block)
-            self._received += len(block)
             self._peak = max(self._peak, loudness)
 
     def _add_loopback_block(self, block: np.ndarray) -> None:
@@ -467,6 +501,8 @@ class Recorder:
         with self._lock:
             wall = time.monotonic() - self._started_at - len(block) / self._rate
             self._pad_silence(wall)
+            if not self._heard and is_audible(block):
+                self._heard = True
         self._add_block(block)
 
     def _pad_silence(self, wall_seconds: float) -> None:
@@ -521,7 +557,7 @@ class Recorder:
             stream.close()
         with self._lock:
             if self._loopback:
-                self.nothing_played = self._received == 0
+                self.nothing_played = not self._heard
                 self._pad_silence(ended_at - self._started_at)
             chunks, self._chunks = self._chunks, []
         if not chunks:

@@ -53,6 +53,12 @@ def test_wav_bytes():
 # --- system audio (loopback) ----------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _windows_style_system_audio(monkeypatch):
+    """The WASAPI path, even on a Mac runner, unless a test picks process taps."""
+    monkeypatch.setattr(audio, "_taps", lambda: False)
+
+
 class FakePyAudio:
     """Stands in for the pyaudiowpatch module and its PyAudio class."""
 
@@ -299,3 +305,61 @@ def test_outputs_with_the_same_name_stay_apart(monkeypatch):
     stream = audio._LoopbackStream("Headphones (2)", lambda block: None)
     assert TwinOutputs.opened["input_device_index"] == 21
     assert stream.rate == 44100
+
+
+def test_silence_from_the_device_counts_as_nothing_played(monkeypatch):
+    # A Mac's tap sends blocks of silence while nothing plays.
+    clock = [100.0]
+    rec = _loopback_recorder(monkeypatch, clock)
+    for _ in range(10):
+        clock[0] += 0.1
+        rec._stream.callback(np.full(4_800, 1e-6, dtype=np.float32))
+    rec.stop()
+    assert rec.nothing_played
+
+
+# --- system audio on a Mac (process taps) ------------------------------------
+
+
+def _mac(monkeypatch):
+    monkeypatch.setattr(audio, "_taps", lambda: True)
+    monkeypatch.setattr(audio, "_pyaudio", lambda: None)
+
+
+def test_a_mac_has_one_system_audio_source(monkeypatch):
+    _mac(monkeypatch)
+    assert audio.speakers_supported()
+    assert audio.list_loopback_devices() == []
+    expected = InputDevice(-1, audio.MAC_SYSTEM_AUDIO, loopback=True)
+    assert audio.resolve_speaker(None) == expected
+    # A name saved on Windows still means everything the Mac plays.
+    assert audio.resolve_speaker("Speakers (Realtek(R) Audio)") == expected
+
+
+def test_a_mac_records_system_audio_from_a_tap(monkeypatch):
+    _mac(monkeypatch)
+    made = []
+
+    class FakeTap(FakeLoopbackStream):
+        def __init__(self, callback):
+            super().__init__(None, callback)
+            made.append(self)
+
+    monkeypatch.setattr(audio.mac_audio, "TapStream", FakeTap)
+    clock = [100.0]
+    monkeypatch.setattr(audio.time, "monotonic", lambda: clock[0])
+    rec = audio.Recorder()
+    rec.start(audio.resolve_speaker(None))
+    assert rec.is_loopback and made[0].started
+    clock[0] += 0.1
+    made[0].callback(np.full(4_800, 0.5, dtype=np.float32))
+    clip = rec.stop()
+    assert made[0].closed and not rec.nothing_played
+    assert abs(clip.size - SAMPLE_RATE // 10) <= 2
+
+
+def test_permission_is_only_checked_on_a_mac(monkeypatch):
+    monkeypatch.setattr(audio.mac_audio, "permission_denied", lambda: True)
+    assert not audio.system_audio_denied()
+    _mac(monkeypatch)
+    assert audio.system_audio_denied()
