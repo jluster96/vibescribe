@@ -189,6 +189,8 @@ class SettingsDialog:
         self.px = app._px
         self.gpu = local_whisper.gpu_supported()  # no CUDA on macOS
         self.win = tk.Toplevel(app.root)
+        # Hidden while it's built, measured and centered, so it appears once, in place.
+        self.win.withdraw()
         self.win.title("VibeScribe Settings")
         self.win.configure(bg=theme.BG)
         self.win.transient(app.root)
@@ -261,6 +263,8 @@ class SettingsDialog:
         self._fix_size()
         self.show_section(app.settings_section if app.settings_section in self.order else "general")
         self._center()
+        self.win.deiconify()
+        self.win.wait_visibility()  # grab_set fails on a window that isn't shown yet
         self.win.grab_set()
         self.items[self.current].focus_set()
 
