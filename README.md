@@ -252,7 +252,7 @@ uv run ruff format .         # format
 uv run pyinstaller VibeScribe.spec   # build the app for this OS, in dist/
 ```
 
-CI runs lint and tests on Windows, macOS and Linux for every pull request. It checks the plain-pip install on Windows and macOS when the dependency lists change, and builds the Windows and macOS apps when packaging files change, checking that each one starts (`scripts/smoke_test.py`). After merging, `main` runs lint, the Linux tests and both app builds. Changes that only touch docs skip the tests. Pushing a tag like `v0.3.0` tests, builds and publishes a release with both zipped builds.
+CI runs lint and tests on Windows, macOS and Linux for every pull request. It checks the plain-pip install on Windows and macOS when the dependency lists change, and builds the Windows and macOS apps when packaging files change, checking that each one starts (`scripts/smoke_test.py`). After merging, `main` runs lint, the Linux tests and both app builds. Changes that only touch docs skip the tests. Pushing a tag like `v0.4.0` tests, builds and publishes a release with both zipped builds.
 
 After changing dependencies in `pyproject.toml`, refresh the lockfile and `requirements.txt`:
 
@@ -265,7 +265,6 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 
 - A signed and notarized macOS app, and an Intel Mac build
 - Close to tray instead of quitting
-- Search the transcription history
 
 ## Credits
 
