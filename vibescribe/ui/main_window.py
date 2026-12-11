@@ -25,7 +25,16 @@ from tkinter import filedialog, messagebox
 import numpy as np
 from PIL import ImageTk
 
-from vibescribe import audio, calls, chunker, downloads, engines, gpu_options, levels, live_typing
+from vibescribe import (
+    audio,
+    calls,
+    chunker,
+    downloads,
+    engines,
+    gpu_options,
+    levels,
+    live_typing,
+)
 from vibescribe import settings as settings_store
 from vibescribe.engines import whisper_cpp
 from vibescribe.history import Entry, History
@@ -137,7 +146,7 @@ class MainWindow:
         # shows the system dialog the first time.
         self._needs_accessibility = not accessibility_trusted(prompt=True)
         self._hotkey_ok = True
-        # Speakers can be recorded on Windows only (until #25 brings macOS).
+        # Speakers can be recorded on Windows, and on macOS 14.2+ with a process tap.
         self._speakers = audio.speakers_supported()
         self._shown_source: str | None = None  # what the tray menu last showed
 

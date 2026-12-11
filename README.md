@@ -17,8 +17,8 @@ VibeScribe is a push-to-talk dictation app for Windows and macOS. It runs OpenAI
 - **History that sticks around.** Past transcriptions are kept between sessions, grouped by day and searchable, each with Copy and Delete (with Undo). Turn saving off in Settings if you'd rather not keep them.
 - **Keeps your clipboard.** After auto-pasting, whatever you had copied before is put back.
 - **Stays out of the way.** System tray icon (the Dock on a Mac).
-- **Transcribe what your computer plays.** On Windows, flip the **Mic | Speaker** switch to transcribe a meeting, video or podcast instead of your voice, and flip it back to dictate.
-- **Call transcripts.** On Windows, **Call** records your microphone and your speakers together and gives a transcript with timestamped turns labelled **You**, **Speaker 1**, **Speaker 2**… (rename them to real names), which you can copy or export as `.txt` or `.md`.
+- **Transcribe what your computer plays.** On Windows and macOS 14.2 or later, flip the **Mic | Speaker** switch to transcribe a meeting, video or podcast instead of your voice, and flip it back to dictate.
+- **Call transcripts.** On Windows and macOS 14.2 or later, **Call** records your microphone and your speakers together and gives a transcript with timestamped turns labelled **You**, **Speaker 1**, **Speaker 2**… (rename them to real names), which you can copy or export as `.txt` or `.md`.
 - **Configurable.** Any hotkey, microphone, language (or auto-detect), and model.
 
 ## Install
@@ -105,7 +105,9 @@ The first time, macOS asks for two permissions. With the downloaded app they're 
 - **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe opens the prompt; allow it in **System Settings → Privacy & Security → Accessibility**, then restart VibeScribe. If the key still does nothing, also allow it under **Input Monitoring**.
 - **Microphone**, asked the first time you record.
 
-Because the downloaded app isn't signed with a Developer ID, macOS treats each new version as a different app: after updating, remove VibeScribe from the Accessibility list and allow it again.
+Recording what the Mac plays (the **Speaker** or **Call** source) asks for a third, **System Audio Recording**, the first time. If a Speaker recording says "Nothing was playing" while something was, allow it in **System Settings → Privacy & Security → Screen & System Audio Recording**, under **System Audio Recording Only**. This needs macOS 14.2 or later. On older versions there's no Speaker source; a device or app that passes system audio to VibeScribe as a microphone works instead.
+
+Because the downloaded app isn't signed with a Developer ID, macOS treats each new version as a different app: after updating, remove VibeScribe from the Accessibility list (and from System Audio Recording, if you use it) and allow it again.
 
 There's no menu bar icon on macOS. Use the Dock icon to bring the window back, **VibeScribe → Settings…** (⌘,) for settings, and ⌘Q to quit.
 
@@ -119,7 +121,7 @@ Long dictations are transcribed while you speak: every few seconds, what you've 
 
 You can also click the round **Record** button in the window, then click it again to stop. That transcription is copied to the clipboard rather than pasted, since VibeScribe has the focus. **Play** replays the last recording and **Transcribe again** (↻) runs it through the model once more. While a transcription is running, **Cancel** discards it.
 
-On Windows, the **Mic | Speaker** switch next to Settings picks what the next recording listens to: your microphone, or whatever your speakers or headphones are playing. Hover over either side to see which device it will use. While the window is minimized, the round button on the left of the floating pill does the same, and the tray menu has it under **Listen to**. The switch is locked while recording or transcribing, and your choice is kept after a restart.
+The **Mic | Speaker** switch next to Settings picks what the next recording listens to: your microphone, or whatever your speakers or headphones are playing. It's there on Windows and on macOS 14.2 or later, where Speaker records everything the Mac plays except VibeScribe's own **Play**. Hover over either side to see which device it will use. While the window is minimized, the round button on the left of the floating pill does the same, and the tray menu has it under **Listen to**. The switch is locked while recording or transcribing, and your choice is kept after a restart.
 
 ### Calls
 
@@ -173,8 +175,8 @@ Settings (⚙) has a section for each group of settings, listed on the left. Eve
 | | Tap the key to start and stop | Tap to start and tap again to stop; holding the key still works. See [Tap instead of hold](#tap-instead-of-hold) |
 | | Type the text while I speak (experimental) | With tapping on: types each part of a long dictation as it's transcribed |
 | | Microphone | The microphone to dictate with, or **Default microphone**. If the saved one is gone, the default is used |
-| | Speaker (Windows) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used |
-| Calls (Windows) | Tell apart the people on the other side of a call | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
+| | Speaker (Windows, macOS 14.2+) | The speakers or headphones whose sound is transcribed when the switch is on **Speaker**. **Default speakers** follows whatever Windows is playing to when a recording starts, so plugging in headphones needs no change here. If the saved one is gone, the default speakers are used. On a Mac there's one choice, **All sound on this Mac** |
+| Calls (Windows, macOS 14.2+) | Tell apart the people on the other side of a call | Labels the other side's turns Speaker 1, Speaker 2… by voice. Off: one **Others** label |
 | Transcription | Engine | **Local (offline)** or **Cloud API (your key)** |
 | | Language | A specific language, or auto-detect |
 | | Custom words | Names and terms Whisper should spell correctly |
@@ -217,6 +219,7 @@ Tk is only touched on the main thread. The hotkey listener, the transcription wo
 vibescribe/
   app.py            entry point: logging, DPI awareness, main loop
   audio.py          recording, playback, resampling
+  mac_audio.py      system audio on macOS: a Core Audio process tap
   chunker.py        cutting a recording into chunks at pauses, while it's made
   live.py           feeding a recording to the transcriber in chunks
   levels.py         mic loudness and waveform bar heights

@@ -97,5 +97,10 @@ if MACOS:
                 "VibeScribe records your voice while you hold the push-to-talk key "
                 "so it can transcribe it."
             ),
+            # Without this, macOS won't ask for System Audio Recording (process taps).
+            "NSAudioCaptureUsageDescription": (
+                "VibeScribe records what your Mac plays when you pick Speaker or Call "
+                "as the source, so it can transcribe it."
+            ),
         },
     )

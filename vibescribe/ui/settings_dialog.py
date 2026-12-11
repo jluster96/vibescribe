@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from vibescribe import cloud, downloads, engines, gpu_options, model_files, startup
+from vibescribe import audio, cloud, downloads, engines, gpu_options, model_files, startup
 from vibescribe.engines import local_whisper, whisper_cpp
 from vibescribe.hotkeys import PAUSE_STOP_SECONDS, display_hotkey
 from vibescribe.models import LANGUAGES, MODELS, Model
@@ -392,6 +392,10 @@ class SettingsDialog:
 
         def device_row(label, default, names, saved, on_change, row):  # noqa: ANN001, ANN202
             var = tk.StringVar(value=saved if saved in names else default)
+            if not names:
+                # Nothing to choose between (a Mac's one system audio source): plain text.
+                self._field(f, label, ttk.Label(f, text=default), row)
+                return var
             box = ttk.Combobox(
                 f, textvariable=var, values=[default, *names], state="readonly", width=36
             )
@@ -409,21 +413,36 @@ class SettingsDialog:
             self._on_microphone,
             row + 1,
         )
+        switching = (
+            "Switch between Mic, Speaker and Call in the main window or on the floating pill."
+        )
         if app.speakers_supported:
+            mac = sys.platform == "darwin"
             self.speaker_var = device_row(
                 "Speaker",
-                DEFAULT_SPEAKERS,
+                audio.MAC_SYSTEM_AUDIO if mac else DEFAULT_SPEAKERS,
                 [d.name for d in app.speakers()],
                 s.speaker_device_name,
                 self._on_speaker,
                 row + 2,
             )
+            if mac:
+                explain = (
+                    "Speaker records everything the Mac plays except VibeScribe itself. "
+                    "Allow System Audio Recording in System Settings > Privacy & Security > "
+                    "Screen & System Audio Recording."
+                )
+            else:
+                explain = (
+                    "Default speakers follows the output Windows is using when a recording starts."
+                )
+            self._note(f, f"{explain} {switching}", row + 3)
+        elif sys.platform == "darwin":
             self._note(
                 f,
-                "Default speakers follows the output Windows is using when a recording "
-                "starts. Switch between Mic, Speaker and Call in the main window or on "
-                "the floating pill.",
-                row + 3,
+                "Recording what the Mac plays needs macOS 14.2 or later, or a device or app "
+                "that passes it to VibeScribe as a microphone.",
+                row + 2,
             )
 
     def _build_calls(self, f: ttk.Frame) -> None:
@@ -857,7 +876,8 @@ class SettingsDialog:
 
     def _on_speaker(self) -> None:
         name = self.speaker_var.get()
-        self._update(speaker_device_name=None if name == DEFAULT_SPEAKERS else name)
+        default = name in (DEFAULT_SPEAKERS, audio.MAC_SYSTEM_AUDIO)
+        self._update(speaker_device_name=None if default else name)
 
     def _on_engine(self) -> None:
         self._show_engine_options()
