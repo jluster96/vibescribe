@@ -1,4 +1,7 @@
+import ctypes
+
 import numpy as np
+import pytest
 
 from vibescribe import mac_audio
 
@@ -63,16 +66,65 @@ def test_mix_nothing():
     assert mac_audio.mix_buffers([(np.ones(4, dtype=np.float32), 0)]).size == 0
 
 
-def test_aggregate_description():
-    d = mac_audio.aggregate_description("TAP-UUID", "BuiltInSpeakerDevice")
+def test_aggregate_device_holds_only_the_tap():
+    d = mac_audio.aggregate_description("TAP-UUID")
     assert d["private"] == 1 and d["tapautostart"] == 1
     assert d["taps"] == [{"uid": "TAP-UUID", "drift": 1}]
-    assert d["master"] == "BuiltInSpeakerDevice"
-    assert d["subdevices"] == [{"uid": "BuiltInSpeakerDevice"}]
+    # No hardware sub-device, whose inputs (a duplex interface's mic) would be mixed in.
+    assert "subdevices" not in d and "master" not in d
     # Each device gets its own UID, so one left over can't clash with the next.
-    assert d["uid"] != mac_audio.aggregate_description("TAP-UUID", None)["uid"]
+    assert d["uid"] != mac_audio.aggregate_description("TAP-UUID")["uid"]
 
 
-def test_aggregate_description_without_an_output():
-    d = mac_audio.aggregate_description("TAP-UUID", None)
-    assert "master" not in d and "subdevices" not in d
+class FakeCoreAudio:
+    def __init__(self, start_status):
+        self.start_status = start_status
+        self.calls = []
+
+    def AudioDeviceStart(self, device, proc):  # noqa: N802
+        self.calls.append("start")
+        return self.start_status
+
+    def AudioDeviceStop(self, device, proc):  # noqa: N802
+        self.calls.append("stop")
+        return 0
+
+    def AudioDeviceDestroyIOProcID(self, device, proc):  # noqa: N802
+        self.calls.append("destroy ioproc")
+        return 0
+
+    def AudioHardwareDestroyAggregateDevice(self, device):  # noqa: N802
+        self.calls.append("destroy device")
+        return 0
+
+    def AudioHardwareDestroyProcessTap(self, tap):  # noqa: N802
+        self.calls.append("destroy tap")
+        return 0
+
+
+def _opened_tap(lib):
+    """A TapStream as it is after _open(), without Core Audio."""
+    stream = mac_audio.TapStream.__new__(mac_audio.TapStream)
+    stream._lib, stream._tap, stream._device = lib, 7, 8
+    stream._proc_id = ctypes.c_void_p(9)
+    stream._running = False
+    return stream
+
+
+def test_a_failed_start_destroys_everything():
+    lib = FakeCoreAudio(start_status=mac_audio.fourcc("nope"))
+    stream = _opened_tap(lib)
+    with pytest.raises(RuntimeError, match="'nope'"):
+        stream.start()
+    assert lib.calls == ["start", "destroy ioproc", "destroy device", "destroy tap"]
+    stream.close()  # closing again does nothing more
+    assert len(lib.calls) == 4
+
+
+def test_close_after_recording():
+    lib = FakeCoreAudio(start_status=0)
+    stream = _opened_tap(lib)
+    stream.start()
+    stream.stop()
+    stream.close()
+    assert lib.calls == ["start", "stop", "destroy ioproc", "destroy device", "destroy tap"]

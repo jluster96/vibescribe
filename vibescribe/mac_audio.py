@@ -37,7 +37,6 @@ PERMISSION_HINT = (
 )
 
 _CORE_AUDIO = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
-_CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _TCC = "/System/Library/PrivateFrameworks/TCC.framework/TCC"
 
 
@@ -61,8 +60,6 @@ _UNKNOWN_OBJECT = 0  # kAudioObjectUnknown
 _SCOPE_GLOBAL = fourcc("glob")
 _ELEMENT_MAIN = 0
 _PID_TO_PROCESS = fourcc("id2p")  # kAudioHardwarePropertyTranslatePIDToProcessObject
-_DEFAULT_OUTPUT = fourcc("dOut")  # kAudioHardwarePropertyDefaultOutputDevice
-_DEVICE_UID = fourcc("uid ")  # kAudioDevicePropertyDeviceUID
 _NOMINAL_RATE = fourcc("nsrt")  # kAudioDevicePropertyNominalSampleRate
 _TAP_FORMAT = fourcc("tfmt")  # kAudioTapPropertyFormat
 _LINEAR_PCM = fourcc("lpcm")
@@ -122,12 +119,14 @@ def mix_buffers(buffers: list[tuple[np.ndarray, int]]) -> np.ndarray:
     return out
 
 
-def aggregate_description(tap_uid: str, output_uid: str | None, name: str = "VibeScribe") -> dict:
+def aggregate_description(tap_uid: str, name: str = "VibeScribe") -> dict:
     """The dictionary for AudioHardwareCreateAggregateDevice: a private device holding the tap.
 
-    The output device, when known, is its clock; the tap is drift-compensated to it.
+    It holds the tap and nothing else. With a hardware sub-device (say, the
+    default output), a duplex interface's microphone or line inputs would come
+    in ahead of the tap, and the microphone would end up in system audio.
     """
-    description = {
+    return {
         "name": f"{name} system audio",  # kAudioAggregateDeviceNameKey
         "uid": f"{name}-tap-{uuid.uuid4()}",  # kAudioAggregateDeviceUIDKey
         "private": 1,  # kAudioAggregateDeviceIsPrivateKey: only this process sees it
@@ -136,10 +135,6 @@ def aggregate_description(tap_uid: str, output_uid: str | None, name: str = "Vib
         # kAudioAggregateDeviceTapListKey; kAudioSubTapUIDKey, kAudioSubTapDriftCompensationKey
         "taps": [{"uid": tap_uid, "drift": 1}],
     }
-    if output_uid:
-        description["master"] = output_uid  # kAudioAggregateDeviceMainSubDeviceKey
-        description["subdevices"] = [{"uid": output_uid}]  # kAudioSubDeviceUIDKey
-    return description
 
 
 # --- permission ------------------------------------------------------------
@@ -281,28 +276,6 @@ def _own_process_object() -> int:
         return _UNKNOWN_OBJECT
 
 
-def _default_output_uid() -> str | None:
-    """The UID of the output the Mac plays to, as the aggregate device's clock."""
-    try:
-        import objc
-
-        device = _get(_SYSTEM_OBJECT, _DEFAULT_OUTPUT, ctypes.c_uint32()).value
-        if device == _UNKNOWN_OBJECT:
-            return None
-        ref = _get(device, _DEVICE_UID, ctypes.c_void_p()).value
-        if not ref:
-            return None
-        # The CFString is ours to release; PyObjC keeps its own reference.
-        uid = str(objc.objc_object(c_void_p=ref))
-        cf = ctypes.CDLL(_CORE_FOUNDATION)
-        cf.CFRelease.argtypes = [ctypes.c_void_p]
-        cf.CFRelease(ref)
-        return uid
-    except Exception:
-        log.debug("Could not read the default output device", exc_info=True)
-        return None
-
-
 def _ns(value):  # noqa: ANN001, ANN202
     """Plain Python containers as Foundation ones, for Core Audio's CFDictionary."""
     from Foundation import NSMutableArray, NSMutableDictionary, NSNumber
@@ -379,7 +352,7 @@ class TapStream:
         ):
             raise RuntimeError("System audio comes in a format VibeScribe can't read")
         tap_uid = str(description.UUID().UUIDString())
-        aggregate = _ns(aggregate_description(tap_uid, _default_output_uid()))
+        aggregate = _ns(aggregate_description(tap_uid))
         device = ctypes.c_uint32()
         _check(
             self._lib.AudioHardwareCreateAggregateDevice(
@@ -425,7 +398,13 @@ class TapStream:
         return 0
 
     def start(self) -> None:
-        _check(self._lib.AudioDeviceStart(self._device, self._proc_id), "start system audio")
+        """Start reading. If that fails, everything made so far is destroyed."""
+        try:
+            _check(self._lib.AudioDeviceStart(self._device, self._proc_id), "start system audio")
+        except Exception:
+            # Recorder never got this stream, so nothing else would close it.
+            self.close()
+            raise
         self._running = True
 
     def stop(self) -> None:
