@@ -312,3 +312,15 @@ def test_a_model_that_wont_load_anywhere_raises(whisper):
 
 def test_device_status_is_empty_for_the_cloud():
     assert lw.device_status(CloudEngine()) == ""
+
+
+def test_device_used_is_what_the_model_ran_on(whisper):
+    engine = FasterWhisperEngine("base", device="cuda")
+    assert engine.device_used == ""  # not loaded yet
+    engine.load(lambda s: None)
+    assert engine.device_used == "GPU"
+    whisper.fail_on = ("cuda",)
+    fallen_back = FasterWhisperEngine("base", device="cuda")
+    fallen_back.load(lambda s: None)
+    assert fallen_back.device_used == "CPU"
+    assert CloudEngine().device_used == ""

@@ -67,6 +67,10 @@ class FasterWhisperEngine(Engine):
     def describe_model(cls, model: str) -> str:
         return f"{model} model"
 
+    @property
+    def device_used(self) -> str:
+        return self.active_device or ""
+
     def describe(self) -> str:
         text = super().describe()
         return f"{text} (GPU)" if self.active_device == "GPU" else text

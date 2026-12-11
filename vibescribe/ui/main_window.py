@@ -1083,8 +1083,13 @@ class MainWindow:
 
     @staticmethod
     def _meta(request: Request, duration: float, is_call: bool) -> dict:
-        """What a history entry records besides the text."""
+        """What a history entry records besides the text and the device.
+
+        The device is read from ``_engine`` once the text is back (``_on_transcribed``):
+        before that, the model may still be loading, or may fall back to the CPU.
+        """
         return {
+            "_engine": request.engine,
             "engine": request.engine.id,
             "model": request.engine.model_name,
             "duration": duration,
@@ -1155,7 +1160,8 @@ class MainWindow:
         if not text:
             self.toast.show("No speech detected")
             return
-        entry = Entry(text=text, **meta)
+        fields = {k: v for k, v in meta.items() if k != "_engine"}
+        entry = Entry(text=text, device=meta["_engine"].device_used, **fields)
         self.history.add(entry)
         self.history_view.add(entry)
 

@@ -113,6 +113,31 @@ def test_describe():
     assert describe(cloud) == "2:55 PM · whisper-1"
 
 
+def test_describe_says_what_the_model_ran_on():
+    when = datetime(2026, 12, 8, 14, 55).timestamp()
+    gpu = Entry("x", timestamp=when, model="base", duration=9.6, device="GPU")
+    assert describe(gpu) == "2:55 PM · 10s · base model · GPU"
+    cpu = Entry("x", timestamp=when, model="small", device="CPU")
+    assert describe(cpu) == "2:55 PM · small model · CPU"
+    # whisper.cpp on an Apple Silicon GPU reads the same; it says CPU if it fell back.
+    mac = Entry("x", timestamp=when, engine="whisper-cpp", model="turbo", device="GPU")
+    assert describe(mac) == "2:55 PM · turbo model · GPU"
+
+
+def test_the_device_is_kept_and_old_or_odd_values_are_dropped(tmp_path):
+    path = tmp_path / "history.jsonl"
+    h = History(path)
+    h.add(Entry("hello", model="base", device="GPU"))
+    assert History(path).entries[0].device == "GPU"
+    rows = [
+        {"text": "before devices", "model": "base"},
+        {"text": "odd", "model": "base", "device": "TPU"},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [e.device for e in History(path).entries] == ["", ""]
+    assert describe(History(path).entries[0]).endswith("base model")
+
+
 def test_old_entries_load_as_dictations(tmp_path):
     path = tmp_path / "history.jsonl"
     old = {"text": "from before calls", "timestamp": 1.0, "engine": "local", "model": "small"}

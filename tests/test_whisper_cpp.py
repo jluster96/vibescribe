@@ -163,6 +163,7 @@ def test_loads_on_the_gpu(mac):
     assert engine.gpu_error is None
     assert engine.describe() == "base model (GPU)"
     assert lw.device_status(engine) == "Running on the GPU (Metal)."
+    assert engine.device_used == "GPU"
     assert statuses[0] == "Loading base model on the GPU…"
     assert FakeWhisperModel.made == []  # faster-whisper isn't loaded too
 
@@ -351,6 +352,7 @@ def test_a_gpu_failure_while_transcribing_redoes_it_on_the_cpu(mac, call):
     assert engine.gpu_error.startswith("The GPU couldn't be used: ggml_metal")
     assert ("free", "ctx") in pw.calls
     assert lw.device_status(engine).startswith("Running on the CPU. The GPU couldn't be used")
+    assert engine.device_used == "CPU"  # what history records for this recording
     # The rest stay on the CPU, without trying the GPU again.
     assert engine.text(np.zeros(16000), None, "en") == "on the CPU"
     assert FakeWhisperModel.made == [("base", "cpu")]
