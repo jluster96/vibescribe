@@ -157,11 +157,6 @@ def speakers_supported() -> bool:
     return _taps() or _pyaudio() is not None
 
 
-def system_audio_denied() -> bool:
-    """Whether a Mac has turned down the permission to record system audio."""
-    return _taps() and mac_audio.permission_denied()
-
-
 def resolve_microphone(name: str | None) -> InputDevice | None:
     """The microphone saved in settings, or None for the default one."""
     if not name:

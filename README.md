@@ -105,7 +105,7 @@ The first time, macOS asks for two permissions. With the downloaded app they're 
 - **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe opens the prompt; allow it in **System Settings → Privacy & Security → Accessibility**, then restart VibeScribe. If the key still does nothing, also allow it under **Input Monitoring**.
 - **Microphone**, asked the first time you record.
 
-Recording what the Mac plays (the **Speaker** or **Call** source) asks for a third, **System Audio Recording**, the first time. If you turned it down, VibeScribe says so when a recording comes back silent; allow it in **System Settings → Privacy & Security → Screen & System Audio Recording**, under **System Audio Recording Only**. This needs macOS 14.2 or later. On older versions there's no Speaker source; a virtual audio device such as [BlackHole](https://github.com/ExistentialAudio/BlackHole), with a Multi-Output Device in Audio MIDI Setup, can pass system audio to VibeScribe as a microphone instead.
+Recording what the Mac plays (the **Speaker** or **Call** source) asks for a third, **System Audio Recording**, the first time. If a Speaker recording says "Nothing was playing" while something was, allow it in **System Settings → Privacy & Security → Screen & System Audio Recording**, under **System Audio Recording Only**. This needs macOS 14.2 or later. On older versions there's no Speaker source; a device or app that passes system audio to VibeScribe as a microphone works instead.
 
 Because the downloaded app isn't signed with a Developer ID, macOS treats each new version as a different app: after updating, remove VibeScribe from the Accessibility list (and from System Audio Recording, if you use it) and allow it again.
 

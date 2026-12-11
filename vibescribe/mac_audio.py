@@ -31,13 +31,7 @@ log = logging.getLogger(__name__)
 
 MIN_VERSION = (14, 2)  # process taps arrived in macOS 14.2
 
-PERMISSION_HINT = (
-    "Allow it in System Settings > Privacy & Security > Screen & System Audio Recording, "
-    'under "System Audio Recording Only", then try again.'
-)
-
 _CORE_AUDIO = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
-_TCC = "/System/Library/PrivateFrameworks/TCC.framework/TCC"
 
 
 def fourcc(code: str) -> int:
@@ -135,31 +129,6 @@ def aggregate_description(tap_uid: str, name: str = "VibeScribe") -> dict:
         # kAudioAggregateDeviceTapListKey; kAudioSubTapUIDKey, kAudioSubTapDriftCompensationKey
         "taps": [{"uid": tap_uid, "drift": 1}],
     }
-
-
-# --- permission ------------------------------------------------------------
-
-
-def permission_denied() -> bool:
-    """Whether the System Audio Recording permission has been turned down.
-
-    Asks TCC's preflight, which is private but what Apple's own sample code
-    relies on. Unknown (never asked) counts as not denied: macOS asks when the
-    recording starts. If TCC can't be asked, also not denied.
-    """
-    try:
-        import objc  # noqa: F401
-        from Foundation import NSString
-
-        tcc = ctypes.CDLL(_TCC)
-        preflight = tcc.TCCAccessPreflight
-        preflight.restype = ctypes.c_int
-        preflight.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        service = NSString.stringWithString_("kTCCServiceAudioCapture")
-        return preflight(service.__c_void_p__(), None) == 1  # 0 granted, 1 denied, 2 unknown
-    except Exception:
-        log.debug("Could not check the System Audio Recording permission", exc_info=True)
-        return False
 
 
 # --- Core Audio through ctypes -------------------------------------------------
@@ -319,10 +288,6 @@ class TapStream:
     """
 
     def __init__(self, callback: Callable[[np.ndarray], None]) -> None:
-        if permission_denied():
-            raise RuntimeError(
-                f"VibeScribe isn't allowed to record system audio. {PERMISSION_HINT}"
-            )
         self._callback = callback
         self._lib = _core_audio()
         self._tap = 0

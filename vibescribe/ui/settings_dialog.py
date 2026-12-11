@@ -392,6 +392,10 @@ class SettingsDialog:
 
         def device_row(label, default, names, saved, on_change, row):  # noqa: ANN001, ANN202
             var = tk.StringVar(value=saved if saved in names else default)
+            if not names:
+                # Nothing to choose between (a Mac's one system audio source): plain text.
+                self._field(f, label, ttk.Label(f, text=default), row)
+                return var
             box = ttk.Combobox(
                 f, textvariable=var, values=[default, *names], state="readonly", width=36
             )
@@ -425,7 +429,8 @@ class SettingsDialog:
             if mac:
                 explain = (
                     "Speaker records everything the Mac plays except VibeScribe itself. "
-                    "The first time, macOS asks to allow System Audio Recording."
+                    "Allow System Audio Recording in System Settings > Privacy & Security > "
+                    "Screen & System Audio Recording."
                 )
             else:
                 explain = (
@@ -435,9 +440,8 @@ class SettingsDialog:
         elif sys.platform == "darwin":
             self._note(
                 f,
-                "Recording what the Mac plays needs macOS 14.2 or later. On older versions, "
-                "a virtual audio device such as BlackHole can pass it to VibeScribe as a "
-                "microphone.",
+                "Recording what the Mac plays needs macOS 14.2 or later, or a device or app "
+                "that passes it to VibeScribe as a microphone.",
                 row + 2,
             )
 

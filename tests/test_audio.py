@@ -356,10 +356,3 @@ def test_a_mac_records_system_audio_from_a_tap(monkeypatch):
     clip = rec.stop()
     assert made[0].closed and not rec.nothing_played
     assert abs(clip.size - SAMPLE_RATE // 10) <= 2
-
-
-def test_permission_is_only_checked_on_a_mac(monkeypatch):
-    monkeypatch.setattr(audio.mac_audio, "permission_denied", lambda: True)
-    assert not audio.system_audio_denied()
-    _mac(monkeypatch)
-    assert audio.system_audio_denied()
