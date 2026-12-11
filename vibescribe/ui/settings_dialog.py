@@ -189,6 +189,8 @@ class SettingsDialog:
         self.px = app._px
         self.gpu = local_whisper.gpu_supported()  # no CUDA on macOS
         self.win = tk.Toplevel(app.root)
+        # Hidden while it's built, measured and centered, so it appears once, in place.
+        self.win.withdraw()
         self.win.title("VibeScribe Settings")
         self.win.configure(bg=theme.BG)
         self.win.transient(app.root)
@@ -261,7 +263,9 @@ class SettingsDialog:
         self._fix_size()
         self.show_section(app.settings_section if app.settings_section in self.order else "general")
         self._center()
-        self.win.grab_set()
+        # Not modal: every change applies at once, and the main window stays usable
+        # (recording, history) while it's open, say during a long download.
+        self.win.deiconify()
         self.items[self.current].focus_set()
 
     # --- layout helpers ---------------------------------------------------
@@ -990,5 +994,4 @@ class SettingsDialog:
             self.app.cancel_hotkey_capture()
         self._on_vocabulary()
         self._on_cloud_fields()
-        self.win.grab_release()
         self.win.destroy()
