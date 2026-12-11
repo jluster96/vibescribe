@@ -5,7 +5,7 @@ import threading
 import numpy as np
 import pytest
 
-from vibescribe import calls, cuda_libs, engines
+from vibescribe import apple_gpu, calls, cuda_libs, engines
 from vibescribe import transcriber as tr
 from vibescribe.engines import CloudEngine, Engine, EngineError, FasterWhisperEngine
 from vibescribe.engines import local_whisper as lw
@@ -163,6 +163,8 @@ def test_cache_reuses_an_engine_for_the_same_settings():
 
 def test_gpu_setting_makes_a_new_engine(monkeypatch):
     monkeypatch.setattr(lw, "gpu_supported", lambda: True)
+    # Not an Apple Silicon Mac, where the GPU means whisper.cpp (test_whisper_cpp.py).
+    monkeypatch.setattr(apple_gpu, "supported", lambda: False)
     cache = engines.EngineCache()
     cpu = cache.get(Settings())
     gpu = cache.get(Settings(use_gpu=True))
