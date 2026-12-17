@@ -45,6 +45,7 @@ from vibescribe.hotkeys import (
     HotkeyListener,
     accessibility_trusted,
     display_hotkey,
+    open_accessibility_settings,
 )
 from vibescribe.live import LiveRecording
 from vibescribe.live_typing import LiveTyper, foreground_window
@@ -63,6 +64,7 @@ from vibescribe.ui.widgets import (
     PillButton,
     RoundedPanel,
     SegmentedControl,
+    TextButton,
     Toast,
 )
 
@@ -86,6 +88,12 @@ TYPING_RETRY_MS = 100
 TYPING_WAIT_TRIES = 50
 # How long after typing the hotkey listener still ignores keys sent by a program.
 TYPING_IGNORE_SECONDS = 0.5
+# macOS: how often to check whether Accessibility has been allowed, so the
+# hotkey starts working without a restart.
+ACCESS_CHECK_MS = 2000
+# After the window is hidden, when to check whether it was minimized (and so
+# show the pill), in ms. macOS says so only after the Dock animation.
+MINIMIZE_CHECK_MS = (100, 300, 600, 1000)
 SOURCE_NAMES = {"mic": "Microphone", "speaker": "Speaker", "call": "Call"}
 SOURCE_ORDER = ("mic", "speaker", "call")
 HINTS = {"mic": "to dictate", "speaker": "to transcribe what plays", "call": "to record a call"}
@@ -376,11 +384,12 @@ class MainWindow:
         )
         self.transcribe_button.pack(side="left", padx=(px(8), 0))
 
-        self._access_note = tk.Label(
-            main,
+        self._access_note = tk.Frame(main, bg=theme.BG)
+        access_text = tk.Label(
+            self._access_note,
             text=(
                 "To use the hotkey, allow VibeScribe in System Settings > Privacy & Security"
-                " > Accessibility, then restart it."
+                " > Accessibility. It starts working as soon as it's allowed."
             ),
             font=fonts.small,
             bg=theme.BG,
@@ -388,11 +397,19 @@ class MainWindow:
             justify="left",
             anchor="w",
         )
+        access_text.pack(side="left", fill="x", expand=True)
+        TextButton(
+            self._access_note,
+            "Open Accessibility Settings",
+            open_accessibility_settings,
+            fonts.small,
+            theme.BG,
+        ).pack(side="right", padx=(px(8), 0))
+        access_text.bind("<Configure>", lambda e: access_text.configure(wraplength=e.width))
         if self._needs_accessibility:
             self._access_note.pack(fill="x", pady=(0, px(12)), after=panel)
-            self._access_note.bind(
-                "<Configure>", lambda e: self._access_note.configure(wraplength=e.width)
-            )
+            log.info("Accessibility isn't allowed yet; showing how to allow it")
+            self.root.after(ACCESS_CHECK_MS, self._check_accessibility)
 
         self.history_view = HistoryView(
             main,
@@ -1424,6 +1441,25 @@ class MainWindow:
         if self._capture is not None:
             self._capture.cancel()
 
+    def _check_accessibility(self) -> None:
+        """macOS: once Accessibility is allowed, hide the note and restart the
+        hotkey listener, which gets no events if it started without it."""
+        if self._closing:
+            return
+        if not accessibility_trusted():
+            self.root.after(ACCESS_CHECK_MS, self._check_accessibility)
+            return
+        log.info("Accessibility allowed; restarting the hotkey listener")
+        self._needs_accessibility = False
+        self._access_note.pack_forget()
+        try:
+            self.hotkeys.restart()
+            self._hotkey_ok = True
+        except Exception:
+            log.exception("Could not restart the global hotkey listener")
+            self._hotkey_ok = False
+        self._refresh_state()
+
     # --- window, tray, exit ----------------------------------------------
 
     def show_window(self) -> None:
@@ -1434,11 +1470,19 @@ class MainWindow:
 
     def _on_unmap(self, event: tk.Event) -> None:
         if event.widget is self.root:
-            self.root.after(100, self._check_minimized)
+            self.root.after(MINIMIZE_CHECK_MS[0], self._check_minimized)
 
-    def _check_minimized(self) -> None:
-        if self.root.state() == "iconic":
+    def _check_minimized(self, attempt: int = 0) -> None:
+        state = self.root.state()
+        if state == "iconic":
             self.overlay.show()
+            return
+        if attempt + 1 < len(MINIMIZE_CHECK_MS) and (state != "normal" or sys.platform == "darwin"):
+            # macOS may say "iconic" only once the Dock animation is over.
+            delay = MINIMIZE_CHECK_MS[attempt + 1] - MINIMIZE_CHECK_MS[attempt]
+            self.root.after(delay, lambda: self._check_minimized(attempt + 1))
+            return
+        log.info("Window hidden but not minimized (state %r): no pill", state)
 
     def _on_map(self, event: tk.Event) -> None:
         if event.widget is self.root:

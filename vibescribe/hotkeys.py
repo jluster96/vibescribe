@@ -7,7 +7,8 @@ real key events through pynput, which is imported lazily.
 Hotkeys are strings like ``"right ctrl"`` or ``"ctrl+shift+r"``. Generic
 modifiers (``ctrl``, ``alt``, ``shift``, ``win``) match either side;
 ``left ...`` / ``right ...`` match only that key. On macOS, ``alt`` is the
-Option key and ``win`` is Command.
+Option key and ``win`` is Command. The middle and side mouse buttons can be
+part of a hotkey too: ``"mouse middle"``, ``"mouse back"``, ``"mouse forward"``.
 """
 
 from __future__ import annotations
@@ -56,6 +57,16 @@ MODIFIER_ORDER: tuple[str, ...] = tuple(
 )
 MODIFIERS = frozenset(MODIFIER_ORDER)
 
+# Mouse buttons that can be part of the hotkey. Left and right click are left
+# out: they're needed for everything else, and VibeScribe can't keep a click
+# from reaching the app under the pointer.
+MOUSE_BUTTONS = ("mouse middle", "mouse back", "mouse forward")
+_MOUSE_LABELS = {
+    "mouse middle": "Middle Mouse Button",
+    "mouse back": "Mouse Back Button",
+    "mouse forward": "Mouse Forward Button",
+}
+
 _ALIASES = {
     "control": "ctrl",
     "left control": "left ctrl",
@@ -73,6 +84,9 @@ _ALIASES = {
     "right windows": "right win",
     "escape": "esc",
     "return": "enter",
+    "middle mouse button": "mouse middle",
+    "mouse back button": "mouse back",
+    "mouse forward button": "mouse forward",
 }
 
 
@@ -105,7 +119,15 @@ def parse_hotkey(text: str) -> tuple[str, ...]:
         raise HotkeyError(f"Hotkey repeats a key: {text!r}")
     if "esc" in tokens:
         raise HotkeyError("Esc can't be part of the hotkey")
+    for token in tokens:
+        if token.startswith("mouse ") and token not in MOUSE_BUTTONS:
+            raise HotkeyError("Only the middle and side mouse buttons can be part of the hotkey")
     return _order(tokens)
+
+
+def uses_mouse(tokens: Iterable[str]) -> bool:
+    """Whether a parsed hotkey includes a mouse button."""
+    return any(t in MOUSE_BUTTONS for t in tokens)
 
 
 def format_hotkey(tokens: Iterable[str]) -> str:
@@ -116,6 +138,8 @@ _MAC_LABELS = {"ctrl": "Control", "alt": "Option", "win": "Cmd"}
 
 
 def _display_token(token: str, platform: str) -> str:
+    if token in _MOUSE_LABELS:
+        return _MOUSE_LABELS[token]
     if len(token) == 1:
         return token.upper()
     side, _, base = token.rpartition(" ")
@@ -338,6 +362,58 @@ def char_key_name(vk: int | None, char: str | None, platform: str = sys.platform
     return f"vk{vk}" if vk is not None else None
 
 
+# pynput's button names (Windows: x1/x2; Linux: button8/button9 are the side
+# buttons) and macOS button numbers, for the buttons a hotkey can use.
+_PYNPUT_MOUSE_NAMES = {
+    "middle": "mouse middle",
+    "x1": "mouse back",
+    "x2": "mouse forward",
+    "button8": "mouse back",
+    "button9": "mouse forward",
+}
+_MAC_MOUSE_NUMBERS = {2: "mouse middle", 3: "mouse back", 4: "mouse forward"}
+
+
+def mouse_button_name(button) -> str | None:  # noqa: ANN001 - pynput Button
+    """Hotkey name for a pynput mouse button, or None for left, right and others."""
+    return _PYNPUT_MOUSE_NAMES.get(getattr(button, "name", None) or "")
+
+
+def mouse_listener(on_button: Callable[[str, bool, bool], None]):  # noqa: ANN201
+    """A pynput listener for the mouse buttons a hotkey can use.
+
+    Calls ``on_button(name, down, injected)``. On macOS pynput reports every
+    button past the second as "middle", so this listens to those buttons itself
+    and reads the button number; it also skips pointer moves, which a hotkey
+    doesn't need.
+    """
+    if sys.platform == "darwin":
+        import Quartz
+        from pynput.mouse import _darwin
+
+        class OtherButtonListener(_darwin.Listener):
+            _EVENTS = Quartz.CGEventMaskBit(Quartz.kCGEventOtherMouseDown) | Quartz.CGEventMaskBit(
+                Quartz.kCGEventOtherMouseUp
+            )
+
+            def _handle_message(self, _proxy, event_type, event, _refcon, injected):  # noqa: ANN001
+                number = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGMouseEventButtonNumber)
+                name = _MAC_MOUSE_NUMBERS.get(number)
+                if name is not None:
+                    on_button(name, event_type == Quartz.kCGEventOtherMouseDown, bool(injected))
+
+        return OtherButtonListener()
+
+    from pynput import mouse
+
+    def on_click(_x, _y, button, pressed, injected=False) -> None:  # noqa: ANN001
+        name = mouse_button_name(button)
+        if name is not None:
+            on_button(name, pressed, bool(injected))
+
+    return mouse.Listener(on_click=on_click)
+
+
 def _prepare_macos_listener() -> None:
     """Read the keyboard layout on the main thread before pynput needs it.
 
@@ -367,7 +443,10 @@ def accessibility_trusted(prompt: bool = False) -> bool:
     """Whether macOS lets this app watch the keyboard and send keystrokes.
 
     Always True on other systems. With ``prompt``, macOS shows its dialog that
-    leads the user to System Settings > Privacy & Security > Accessibility.
+    leads the user to System Settings > Privacy & Security > Accessibility
+    (macOS may skip it, e.g. when an older build is still in the list). If the
+    check itself fails, it's logged and the answer is False, so the window keeps
+    explaining how to allow it rather than hiding the problem.
     """
     if sys.platform != "darwin":
         return True
@@ -379,8 +458,30 @@ def accessibility_trusted(prompt: bool = False) -> bool:
             return bool(HIServices.AXIsProcessTrustedWithOptions(options))
         return bool(HIServices.AXIsProcessTrusted())
     except Exception:
-        log.debug("Could not check Accessibility permission", exc_info=True)
+        global _access_check_failed
+        if not _access_check_failed:
+            log.warning("Could not check Accessibility permission", exc_info=True)
+            _access_check_failed = True
+        return False
+
+
+_access_check_failed = False
+
+ACCESSIBILITY_SETTINGS_URL = (
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+)
+
+
+def open_accessibility_settings() -> bool:
+    """Open System Settings > Privacy & Security > Accessibility (macOS)."""
+    import subprocess
+
+    try:
+        subprocess.run(["open", ACCESSIBILITY_SETTINGS_URL], check=True, timeout=10)
         return True
+    except (OSError, subprocess.SubprocessError):
+        log.warning("Could not open the Accessibility settings", exc_info=True)
+        return False
 
 
 class HotkeyListener:
@@ -409,6 +510,7 @@ class HotkeyListener:
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
         self._listener = None
+        self._mouse = None  # only while the hotkey has a mouse button
         self._paused = False
         # Until when key events sent by a program (not the keyboard) are ignored.
         self._ignore_injected_until = 0.0
@@ -421,6 +523,30 @@ class HotkeyListener:
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._listener.daemon = True
         self._listener.start()
+        self._sync_mouse()
+
+    def restart(self) -> None:
+        """Start listening again, e.g. once macOS allows Accessibility: a listener
+        started without it never gets any events. Call on the main thread."""
+        self.stop()
+        with self._lock:
+            self._matcher.reset()
+        self.start()
+
+    def _sync_mouse(self) -> None:
+        """Listen to the mouse only while the hotkey uses a mouse button."""
+        wanted = uses_mouse(self._matcher.tokens) and self._listener is not None
+        if wanted and self._mouse is None:
+            try:
+                self._mouse = mouse_listener(self._on_mouse)
+                self._mouse.daemon = True
+                self._mouse.start()
+            except Exception:
+                log.exception("Could not listen to the mouse buttons")
+                self._mouse = None
+        elif not wanted and self._mouse is not None:
+            self._mouse.stop()
+            self._mouse = None
 
     def ignore_injected(self, seconds: float) -> None:
         """Ignore key events sent by a program for the next ``seconds``, such as our own typing.
@@ -438,6 +564,7 @@ class HotkeyListener:
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
+        self._sync_mouse()
 
     def set_hotkey(self, hotkey: str, toggle: bool | None = None) -> None:
         with self._lock:
@@ -449,6 +576,7 @@ class HotkeyListener:
                 # Only tap mode changed: a press going on (holding a recording)
                 # still ends with its release.
                 self._matcher.carry_over(old)
+        self._sync_mouse()
 
     def modifiers_held(self) -> bool:
         """Whether a modifier key is down right now, as far as the listener has seen."""
@@ -487,10 +615,15 @@ class HotkeyListener:
                 log.exception("Hotkey callback %r failed", action)
 
     def _handle(self, key, down: bool, injected: bool = False) -> None:  # noqa: ANN001
-        if self.ignores(injected):
-            return
         name = key_name(key)
-        if name is None:
+        if name is not None:
+            self._handle_name(name, down, injected)
+
+    def _on_mouse(self, name: str, down: bool, injected: bool) -> None:
+        self._handle_name(name, down, injected)
+
+    def _handle_name(self, name: str, down: bool, injected: bool = False) -> None:
+        if self.ignores(injected):
             return
         with self._lock:
             if self._paused:
@@ -516,7 +649,9 @@ class HotkeyCapture:
     """Records the next key combination the user presses.
 
     Finishes when the first key is released and calls ``on_done(hotkey)``, or
-    ``on_done(None)`` if the user pressed Esc. Runs on a pynput thread.
+    ``on_done(None)`` if the user pressed Esc. The middle and side mouse buttons
+    count as keys, so a hotkey can be a mouse button, alone or with modifiers.
+    Runs on pynput threads.
     """
 
     def __init__(
@@ -529,6 +664,8 @@ class HotkeyCapture:
         self._pressed: list[str] = []
         self._finished = False
         self._listener = None
+        self._mouse = None
+        self._lock = threading.Lock()
 
     def start(self) -> None:
         """Start listening. Call on the main thread."""
@@ -538,21 +675,45 @@ class HotkeyCapture:
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._listener.daemon = True
         self._listener.start()
+        try:
+            self._mouse = mouse_listener(self._on_mouse)
+            self._mouse.daemon = True
+            self._mouse.start()
+        except Exception:
+            log.warning("Could not listen to the mouse buttons", exc_info=True)
+            self._mouse = None
 
     def cancel(self) -> None:
         self._finish(None)
 
     def _finish(self, result: str | None) -> None:
-        if self._finished:
-            return
-        self._finished = True
-        if self._listener is not None:
-            self._listener.stop()
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+        for listener in (self._listener, self._mouse):
+            if listener is not None:
+                listener.stop()
         self._on_done(result)
 
     def _on_press(self, key) -> None:  # noqa: ANN001
         name = key_name(key)
-        if name is None or self._finished:
+        if name is not None:
+            self._down(name)
+
+    def _on_release(self, key) -> None:  # noqa: ANN001
+        self._up()
+
+    def _on_mouse(self, name: str, down: bool, injected: bool) -> None:
+        if injected:
+            return
+        if down:
+            self._down(name)
+        else:
+            self._up()
+
+    def _down(self, name: str) -> None:
+        if self._finished:
             return
         if name == "esc":
             self._finish(None)
@@ -561,7 +722,7 @@ class HotkeyCapture:
             self._pressed.append(name)
             self._on_update(captured_hotkey(self._pressed))
 
-    def _on_release(self, key) -> None:  # noqa: ANN001
+    def _up(self) -> None:
         if self._pressed and not self._finished:
             self._finish(captured_hotkey(self._pressed))
 

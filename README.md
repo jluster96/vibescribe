@@ -102,14 +102,16 @@ If the GPU can't be used (a failed download, no Metal device, an error loading a
 
 The first time, macOS asks for two permissions. With the downloaded app they're granted to VibeScribe; when running from source they go to the app you launched it from (Terminal, iTerm, VS Code...):
 
-- **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe opens the prompt; allow it in **System Settings → Privacy & Security → Accessibility**, then restart VibeScribe. If the key still does nothing, also allow it under **Input Monitoring**.
+- **Accessibility**, so the push-to-talk key works in other apps and auto-paste can press ⌘V. VibeScribe asks macOS to show its prompt, but macOS doesn't always show it (for example when an older version is still in the list). Until it's allowed, the main window says so, with an **Open Accessibility Settings** button: switch VibeScribe on there, and the hotkey starts working within a couple of seconds, without a restart. If the key still does nothing, quit and reopen VibeScribe, and if needed also allow it under **Input Monitoring**.
 - **Microphone**, asked the first time you record.
 
 Recording what the Mac plays (the **Speaker** or **Call** source) asks for a third, **System Audio Recording**, the first time. If a Speaker recording says "Nothing was playing" while something was, allow it in **System Settings → Privacy & Security → Screen & System Audio Recording**, under **System Audio Recording Only**. This needs macOS 14.2 or later. On older versions there's no Speaker source; a device or app that passes system audio to VibeScribe as a microphone works instead.
 
 Because the downloaded app isn't signed with a Developer ID, macOS treats each new version as a different app: after updating, remove VibeScribe from the Accessibility list (and from System Audio Recording, if you use it) and allow it again.
 
-There's no menu bar icon on macOS. Use the Dock icon to bring the window back, **VibeScribe → Settings…** (⌘,) for settings, and ⌘Q to quit.
+There's no menu bar icon on macOS. Minimize the window (⌘M) to get the floating pill, which shows the waveform while you dictate in other apps, on every Space and over full-screen apps. Use the Dock icon to bring the window back, **VibeScribe → Settings…** (⌘,) for settings, and ⌘Q (or closing the window) to quit.
+
+The **fn** (Globe) key can't be used as a hotkey. macOS uses it for its own shortcuts, and many keyboards, such as Logitech's, never send it to the Mac. Right Option is the default; F13–F19 or a combination like Option+D also work.
 
 ## Usage
 
@@ -153,6 +155,8 @@ With the cloud engine, call mode needs a model that returns timestamps (`whisper
 In the history list, Tab to a transcription and use ↑ and ↓ to move between them, **C** or Enter to copy, and Delete to remove one. Ctrl+Z (⌘Z) undoes a delete.
 
 Right Ctrl was chosen because holding it alone does nothing in Windows or common apps. Mac laptop keyboards have no Right Ctrl, so on macOS the default is Right Option, which is just as inert when held alone. Recording starts after you've held it for a moment, so shortcuts like Right Ctrl+C still work normally. Any other key or combination can be set in Settings.
+
+The middle mouse button and the side buttons (back and forward) can be the hotkey too, alone or with a modifier such as Option: click **Change** in Settings and press the button. Hold it to dictate, or tap it with tapping on. Left and right click can't be used, and a double-click isn't a trigger, since those are needed for everything else. VibeScribe can't stop the click from also reaching the app under the pointer, so a middle click still opens a link in a new tab and the side buttons still go back and forward in a browser. On a Mac, mouse software such as Logi Options+ can instead map a button to a key like F13, and F13 can be the hotkey.
 
 ### Tap instead of hold
 
@@ -235,7 +239,7 @@ vibescribe/
   downloads.py      optional add-ons and models: pinned, hash-checked downloads
   model_files.py    where downloaded models are kept
   cloud.py          optional OpenAI-compatible API client
-  hotkeys.py        push-to-talk state machine + pynput listener
+  hotkeys.py        push-to-talk state machine + pynput keyboard and mouse listeners
   settings.py       settings dataclass, load/save, migration
   models.py         model and language choices
   ui/               main window, settings dialog, floating waveform, history list, theme
@@ -264,7 +268,6 @@ uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o re
 ## Roadmap
 
 - A signed and notarized macOS app, and an Intel Mac build
-- Close to tray instead of quitting
 
 ## Credits
 
