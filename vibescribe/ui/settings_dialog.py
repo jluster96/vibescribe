@@ -998,7 +998,7 @@ class SettingsDialog:
             self.app.cancel_hotkey_capture()
             return
         self._capturing = True
-        self.hotkey_var.set("Press keys…")
+        self.hotkey_var.set("Press keys or a mouse button…")
         self.hotkey_button.configure(text="Cancel")
         self.app.begin_hotkey_capture(
             on_update=self._on_capture_update, on_done=self._on_capture_done

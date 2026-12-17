@@ -287,3 +287,112 @@ def test_changing_tap_mode_mid_press_keeps_the_press():
     listener.set_hotkey("right ctrl", toggle=True)
     listener._dispatch(listener._matcher.key_up("right ctrl"))
     assert calls == ["stop"]  # held past the tap time: push-to-talk ends
+
+
+class TestMouseButtons:
+    def test_parse_and_display(self):
+        assert parse_hotkey("Middle Mouse Button") == ("mouse middle",)
+        assert parse_hotkey("mouse back+option") == ("alt", "mouse back")
+        assert display_hotkey("mouse forward") == "Mouse Forward Button"
+        assert (
+            display_hotkey("alt+mouse middle", platform="darwin") == "Option + Middle Mouse Button"
+        )
+
+    @pytest.mark.parametrize("hotkey", ["mouse left", "mouse right", "ctrl+mouse left"])
+    def test_left_and_right_click_are_refused(self, hotkey):
+        with pytest.raises(HotkeyError):
+            parse_hotkey(hotkey)
+
+    def test_pynput_button_names(self):
+        from types import SimpleNamespace
+
+        from vibescribe.hotkeys import mouse_button_name
+
+        names = {
+            n: mouse_button_name(SimpleNamespace(name=n))
+            for n in ("left", "right", "middle", "x1", "x2", "button8", "button9")
+        }
+        assert names == {
+            "left": None,
+            "right": None,
+            "middle": "mouse middle",
+            "x1": "mouse back",
+            "x2": "mouse forward",
+            "button8": "mouse back",
+            "button9": "mouse forward",
+        }
+
+    def test_hold_a_mouse_button_to_dictate(self):
+        m = HotkeyMatcher("mouse back")
+        assert m.key_down("mouse back") == "start"
+        assert m.key_up("mouse back") == "stop"
+        assert m.key_down("mouse middle") is None  # another button does nothing
+
+    def test_tap_a_mouse_button(self):
+        clock = FakeClock()
+        m = HotkeyMatcher("mouse middle", toggle=True, clock=clock)
+        assert m.key_down("mouse middle") == "start"
+        clock.now += 0.1
+        assert m.key_up("mouse middle") == "toggle"
+
+    def test_listener_watches_the_mouse_only_when_the_hotkey_uses_it(self, monkeypatch):
+        from vibescribe import hotkeys
+
+        started = []
+
+        class FakeMouse:
+            daemon = False
+
+            def __init__(self, on_button):
+                self.on_button = on_button
+                self.running = False
+
+            def start(self):
+                self.running = True
+                started.append(self)
+
+            def stop(self):
+                self.running = False
+
+        monkeypatch.setattr(hotkeys, "mouse_listener", FakeMouse)
+        calls = []
+        listener = hotkeys.HotkeyListener(
+            "right ctrl", lambda: calls.append("start"), lambda: calls.append("stop"), lambda: None
+        )
+        listener._listener = object()  # as if the keyboard listener were running
+        listener._sync_mouse()
+        assert started == []
+        listener.set_hotkey("mouse back")
+        (mouse,) = started
+        assert mouse.running
+        mouse.on_button("mouse back", True, False)
+        mouse.on_button("mouse back", False, False)
+        assert calls == ["start", "stop"]
+        listener.set_hotkey("right ctrl")
+        assert not mouse.running
+
+    def test_capture_records_a_mouse_button(self):
+        from vibescribe.hotkeys import HotkeyCapture
+
+        done = []
+        capture = HotkeyCapture(on_update=lambda h: None, on_done=done.append)
+        capture._on_mouse("mouse forward", True, False)
+        capture._on_mouse("mouse forward", False, False)
+        assert done == ["mouse forward"]
+
+
+def test_failed_accessibility_check_is_not_treated_as_allowed(monkeypatch):
+    import builtins
+
+    from vibescribe import hotkeys
+
+    real_import = builtins.__import__
+
+    def no_hiservices(name, *args, **kwargs):
+        if name == "HIServices":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(builtins, "__import__", no_hiservices)
+    assert hotkeys.accessibility_trusted() is False

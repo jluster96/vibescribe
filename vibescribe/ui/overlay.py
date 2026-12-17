@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 from PIL import Image, ImageDraw
 
-from vibescribe.ui import icons, theme
+from vibescribe.ui import icons, mac_window, theme
 from vibescribe.ui.waveform import Waveform
 from vibescribe.ui.widgets import Tooltip
 
@@ -22,6 +22,8 @@ TRANSPARENT_KEY = "#010203"
 OPACITY = 0.94
 # While idle the pill fades back so it doesn't get in the way.
 IDLE_OPACITY = 0.45
+# macOS finds the pill's window by its title (never shown: it has no title bar).
+WINDOW_TITLE = "VibeScribe pill"
 
 
 def _on_a_monitor(root: tk.Misc, x: int, y: int) -> bool:
@@ -97,6 +99,7 @@ class WaveOverlay:
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
+        self.window.title(WINDOW_TITLE)
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
         background = self._transparent_background()
@@ -363,6 +366,23 @@ class WaveOverlay:
         self._place()
         self.window.deiconify()
         self.window.lift()
+        if sys.platform == "darwin":
+            self._show_on_macos()
+
+    def _show_on_macos(self) -> None:
+        """Make the pill float over other apps, and log where it ended up, so a
+        pill that doesn't appear can be told apart from one that wasn't shown."""
+        self.window.attributes("-topmost", True)
+        self.window.update_idletasks()
+        before = mac_window.describe(WINDOW_TITLE)
+        floating = mac_window.float_everywhere(WINDOW_TITLE)
+        log.info(
+            "Pill shown at %s (floating: %s). Before: %s. After: %s",
+            self.window.geometry(),
+            floating,
+            before,
+            mac_window.describe(WINDOW_TITLE),
+        )
 
     def hide(self) -> None:
         if self._tooltip is not None:
